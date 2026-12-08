@@ -1,5 +1,5 @@
 ---
-title: "Artificial Surface Projections for 2050 | Norway"
+title: "Projecting artificial surface in Norway to 2050: an econometrically calibrated model of land demand and spatial allocation."
 output:
   html_document:
     toc: true
@@ -17,7 +17,7 @@ table {
 
 Magnus Merkle (SSB) and Kristine Grimsrud (SSB)
 
-Naturregnskapsprosjekt, 11. November 2026
+Naturregnskapsprosjekt, 8. December 2026
 
 \
 
@@ -25,18 +25,27 @@ Naturregnskapsprosjekt, 11. November 2026
 
 Changes since version 3:
 
--   Changed relative suitability indicator to percentile rank, for improved readability 
--   to do: Updated kommuneplan data
--   ...
+-   Changed relative suitability indicator to percentile rank, for improved readability
+-   Substantial revision of the suitability map creation. Now all factors are estimated on the basis of observed data. We use several new data inputs.
+-   Improved OSM read in
+-   Spill-over to neighbouring municipalities is now possible and explicitly modelled
+-   Added scenarios of land protection
+-   Updated plan reserve data input
+-   Tested alternative economic variables, found that using tax performs best
+-   Added more detailed descriptions of model steps 1 and 3
+-   Added result tables 
+-   Changed case areas: Oslo, Hallingdal, Alta
 
 # Abstract and Limitation
 
-In this notebook we make artificial surface projections for Norway until 2050. The data inputs are:
+In this notebook we develop and apply a calibrated spatial simulation model to explore how population growth, economic growth and land-use policy shape built-up land in Norway by 2050. The data inputs are:
 
 -   Land cover map (Grunnkart)
 -   Population projections (SSB)
+-   Population on a 250 m grid, 2016 and 2024 (SSB)
+-   New buildings by land type before development and distance to urban settlement, 2016-2025 (SSB table 11441)
 -   Municipality shapefiles
--   Per capita tax revenues by municipality (SSB)
+-   Per capita tax revenues by municipality (SSB table 12137)
 -   Per capita GDP projections by fylke taken from NOREG simulations (NOREG)
 -   Municipality-level areas reserved for urban development (SSB)
 -   Flood risk maps (NVE)
@@ -89,6 +98,10 @@ sfp<-file.path("C:","Users","muk",
                paste0("OneDrive - Statistisk sentralbyr","\U00E5"),
                "data","INCA","version_2_2","inca_input_floodcontrol",
                "DEM_and_Slope_maps")
+# filepath to SSB table 11441 (new buildings by land type before development)
+tfp<-file.path("C:","Users","muk",
+               paste0("OneDrive - Statistisk sentralbyr","\U00E5"),
+               "data","SSB","ssb11441")
 # filepath to floodrisk data
 ffp<-file.path("C:","Users","muk",
                paste0("OneDrive - Statistisk sentralbyr","\U00E5"),
@@ -124,19 +137,29 @@ Population for 2024 and 2050, by municipality. Taken from SSB table 14288.
 pd <- read.csv(file.path(pfp,"14288_20251024-085215.csv"),sep=";",fileEncoding = "latin1")
 colnames(pd)<-c("municipality","year","value")
 pd <- pd %>% filter(year %in% c(2024,2050))
-# seperate out identifier
+# separate out identifier
 pd <-pd %>% mutate(munid = substr(municipality, 1, 4))
 ```
 
 ## 2.4 Income tables
 
-Taken from SSB table 12137. Tax from wealth and income per capita for 2024, by municipality ("Skatt på inntekt og formue inkludert naturressursskatt"). 5612 Guovdageaidnu - Kautokeino has no data. To fix this issue, we impose the mean of its neighbouring municipalities Karasjok and Alta.
+Taken from SSB table 12137 (KOSTRA, financial key figures in NOK per inhabitant, municipality group). The variable is tax on income and wealth including natural resource tax ("Skatt på inntekt og formue inkludert naturressursskatt"), 2024. This is the municipality's own tax revenue per inhabitant, so it covers more than income tax:
+
+-   the municipal share of income tax on residents' ordinary income: wages and pensions, but also capital income such as interest, dividends and capital gains,
+-   the municipal share of wealth tax on residents' net wealth,
+-   natural resource tax from hydropower plants located in the municipality.
+
+It does not include the state's and the county's share of these taxes, property tax, or corporate tax. Personal taxes are booked in the municipality of residence, so the measure reflects the income and wealth of the people living in a municipality rather than economic activity at the place of work.
+
+We tested alternatives (wages per capita by residence and by workplace, SSB table 12852), and they performed worse.
+
+5612 Guovdageaidnu - Kautokeino has no data. To fix this issue, we impose the mean of its neighbouring municipalities Karasjok and Alta.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 ed <- read_xlsx(file.path(efp,"12137_20251212-150026.xlsx"),sheet="Ark1")
 colnames(ed)<-c("municipality","value")
 ed$value <- as.numeric(ed$value)
 ed$value[1]<-mean(ed$value[c(223,309)])
-### seperate out munid
+### separate out munid
 ed <-ed %>% mutate(munid = substr(municipality, 1, 4))
 # remove svalbard (because we do not have it in Grunnkartet)
 # and remove the "whole country" accounts
@@ -176,7 +199,7 @@ rm(concd,ed,fd)
 
 ## 2.5 Artificial surface density
 
-Now we commpute the share of artificial surface in each municipality. First we need to define what artificial surface is. Below are all categories.
+Now we compute the share of artificial surface in each municipality. First we need to define what artificial surface is. Below are all categories.
 ```{r, message = FALSE, warning=FALSE}
 unique(lcm)
 ```
@@ -205,7 +228,7 @@ df['munid']<-mmd$kommunenummer
 df['artifshare']<-df$artif/df$available
 ```
 
-## 2.5 Population density
+## 2.6 Population density
 
 Population density is the amount of population divided by available land.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
@@ -217,7 +240,7 @@ df <- df %>% left_join(pd %>% filter(year==2024) %>% select(-year) %>% rename(po
 df['popdens']<-df$pop/(0.01*df$available)
 ```
 
-## 2.6 Add income
+## 2.7 Add income
 
 Join the data.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
@@ -226,9 +249,75 @@ unique(ad$munid) %in% df$munid
 df <- df %>% left_join(ad, by="munid")
 ```
 
+## 2.8 Population grid
+
+SSB's population on a 250 m grid ("Befolkning på rutenett"), for 1 January 2016 and 1 January 2024.
+```{r, results = 'hide', message = FALSE, warning=FALSE}
+# We use the 2016 to 2024 change to calibrate the suitability map (section 5.2). 
+# The 2024 grid is also the baseline for the population density factor (step ii). 
+# The grid is kept in its native coordinate system (ETRS89 / UTM 33N), so the 
+# cells match the SSB grid exactly. The cell identifier `ssbid250m` holds the x 
+# coordinate (+ 2,000,000) and the y coordinate of the lower-left corner of each 
+# cell. Only populated cells are published, so cells not in the file have zero 
+# population.
+
+# a) read a year: attributes only (no geometry needed, coordinates are in the id)
+read_popgrid <- function(year){
+  f   <- file.path(pfp, sprintf("Befolkning_0000_Norge_25833_BefolkningsstatistikkRutenett250m%d_FGDB.gdb", year))
+  lyr <- sf::st_layers(f)$name[1]
+  d   <- sf::st_read(f, query = sprintf("SELECT ssbid250m, poptot FROM \"%s\"", lyr), quiet = TRUE)
+  d   <- sf::st_drop_geometry(d)
+  data.frame(x = as.numeric(substr(d$ssbid250m,1,7)) - 2e6 + 125, # cell centre
+             y = as.numeric(substr(d$ssbid250m,8,14)) + 125,
+             pop = d$poptot)
+}
+p16 <- read_popgrid(2016)
+p24 <- read_popgrid(2024)
+# b) a 250 m template in EPSG:25833, aligned with the SSB grid and covering
+# both the land cover map and all populated cells
+e_lcm <- ext(project(as.polygons(ext(lcm), crs = crs(lcm)), "EPSG:25833"))
+bb <- c(min(xmin(e_lcm), p16$x - 125, p24$x - 125), max(xmax(e_lcm), p16$x + 125, p24$x + 125),
+        min(ymin(e_lcm), p16$y - 125, p24$y - 125), max(ymax(e_lcm), p16$y + 125, p24$y + 125))
+bb <- c(floor(bb[1]/250)*250, ceiling(bb[2]/250)*250, floor(bb[3]/250)*250, ceiling(bb[4]/250)*250)
+tmpl <- rast(ext(bb), res = 250, crs = "EPSG:25833")
+# c) rasterise: residents per 250 m cell, zero where no one lives
+to_rast <- function(d){ r <- init(tmpl, 0); r[cellFromXY(r, as.matrix(d[,c("x","y")]))] <- d$pop; r }
+pop16_r <- to_rast(p16)
+pop24_r <- to_rast(p24)
+# d) population density in persons/km2, smoothed with a Gaussian kernel of
+# standard deviation sigma (in metres). Small kernels run on the 250 m grid,
+# larger ones on a 1 km grid for speed.
+pop_density <- function(pop_r, sigma){
+  pk <- if (sigma < 1000) pop_r * 16 else aggregate(pop_r, fact = 4, fun = "sum")
+  w  <- focalMat(pk, sigma, type = "Gauss")
+  dk <- focal(pk, w, fun = "sum", na.rm = TRUE)
+  if (sigma < 1000) dk else resample(dk, tmpl, method = "bilinear")
+}
+rm(p16, p24, e_lcm, bb, to_rast)
+```
+
+## 2.9 New buildings by land type before development
+
+SSB table 11441: new buildings by region, distance to existing urban settlement (tettsted), building type, land type before development, and year. The land type "before development" is the registered status 10 years earlier.
+```{r, results = 'hide', message = FALSE, warning=FALSE}
+ # We use the national numbers for 2016-2025 to calibrate the land cover factor 
+ # in step v). The file was downloaded from SSB's API 
+ # (https://data.ssb.no/api/v0/no/table/11441, query in `q_national.json`)
+
+nb <- read.csv(file.path(tfp,"national.csv"), colClasses = "character")
+names(nb) <- c("region","dist","btype","lclass","year","var","value")
+nb$value <- suppressWarnings(as.numeric(nb$value))   # suppressed cells (".", ":") become NA
+```
+
 # 3. Analysis Step 1
 
-In this first step we set up a model to predict artificial surface growth and calibrate it based on observed data. For the time being we limit ourselves to two predicting variables for which we have future projections for: 1) Population, 2) Income. The units in our model are municipalities, not including Svalbard. They are 357 in total. Our dependent variable is the proportion of artificial surface on total land cover. It is defined on the interval $[0;1]$, where $1$ would imply that the whole municipality is covered by artificial surface. Explanatory variable (1) is operationalised as population density, i.e. total population of a municipality divided by available land. Explanatory variable (2) is operationalised as tax revenue from income and wealth per capita.
+In this first step we set up a model that explains how much artificial surface a municipality has, and calibrate it on observed data. For the time being we limit ourselves to two explanatory variables for which projections to 2050 exist: 1) population, and 2) income/tax. The unit of observation is the 357 municipalities, not including Svalbard. Here are the main variables:
+
+-   Dependent variable $y$: the artificial surface share, i.e. artificial surface divided by available land. Available land is artificial surface plus the land cover types that can be developed: cropland, grassland, forest and heath. The remaining classes, such as fresh water and the sea, are left out. The share lies in $[0;1]$, where $1$ would mean that all available land in the municipality is built up.
+-   Explanatory variable $x$: population density, i.e. the population of the municipality divided by its available land (persons per km²).
+-   Explanatory variable $z$: tax revenue from income and wealth per capita (NOK). The advantages of this variable over other economic activity and wealth indicators are that it is available at municipality level, it is based on where people live and spend their money, and it is not restricted to wages. It is the municipality's tax revenue on residents' income (including capital income such as interest, dividends and capital gains) and wealth, plus natural resource tax.
+
+The calibration uses the variation across municipalities in 2024, i.e. a cross-section. In step 2 we use the calibrated function to project how the share changes when density and income change. We assume that a municipality whose population and income grow moves along the curve in the same way as municipalities with different levels of population and income differ today.
 
 Let's look at our data. Start with a plot of population density against artificial surface share.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
@@ -240,7 +329,7 @@ ggplot(df,aes(x=popdens,y=artifshare)) +
   theme_bw()
 ```
 
-This looks like a concave positive relationship as expected. Let's define a function that could describe such a relationship. We want the the following properties:
+This looks like a concave positive relationship as expected. Let's define a function that could describe such a relationship. We want the following properties:
 
 -   Start in the origin
 -   Be concave
@@ -252,7 +341,9 @@ $$
 f(x) = \frac{x}{x+a}
 $$
 
-where parameter $a$ defines how quickly the function reaches 1. Now let's use a non-linear weighted least squares estimation to get parameter $a$ based on our data. The weight we apply is the overall size of the municipality (larger size gives more weight).
+where parameter $a$ defines how quickly the function reaches 1. The function is concave, like the logarithm $\ln x$, which is a common choice for diminishing effects. Our function, however, differs from $\ln x$ in three important ways. First, it passes through the origin (without population there is no artificial surface), while $\ln x$ goes to minus infinity as $x$ approaches zero. Second, it is bounded by 1 (there cannot be more than 100% artificial surface), while $\ln x$ grows without limit. Third, its slope at low density is finite approaching $\frac{1}{a}$, while with $\ln x$ the slope becomes infinitely large as density approaches zero. 
+
+Now let's use a non-linear weighted least squares estimation to get parameter $a$ based on our data. The weight we apply is the total land area of the municipality (available and unavailable land), so larger municipalities get more weight.
 ```{r, message = FALSE, warning=FALSE}
 estresultp<-nls(artifshare ~ popdens/(popdens+a),data = df,weights=available+unavailable,start=list(a=1000))
 summary(estresultp)
@@ -271,8 +362,6 @@ ggplot(df,aes(x=popdens,y=artifshare)) +
        y="Artificial Surface Share",x="Population Density [capita/sqkm]") +
   geom_function(fun=ourfunction,colour="red")+
   theme_bw()
-# clean up
-rm(estresult)
 ```
 
 This is what we would use if we only wanted population density as an explanatory variable. However, we have an additional explanatory variable to use, and that is income, approximated by tax revenue.
@@ -280,7 +369,7 @@ This is what we would use if we only wanted population density as an explanatory
 Now let's plot tax revenue against artificial surface share.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 # make a plot
-ggplot(df,aes(x=taxrev_2024,y=artifshare)) + 
+ggplot(df,aes(x=taxrev_2024,y=artifshare)) +
   geom_point() +
   xlim(c(0,max(df$taxrev_2024))) +
   labs(title="Income and Land Use across Municipalities in Norway",
@@ -306,7 +395,7 @@ And then plot it.
 b = coef(estresulte)
 ourfunctione<-function(x){x/(x+b)}
 # make a plot
-ggplot(df,aes(x=taxrev_2024,y=artifshare)) + 
+ggplot(df,aes(x=taxrev_2024,y=artifshare)) +
   geom_point() +
   xlim(c(0,max(df$taxrev_2024)))+
   labs(title="Tax Revenues and Land Use across Municipalities in Norway",
@@ -322,7 +411,7 @@ If we want to see how the function levels-off, we need to zoom out a bit. Let's 
 b = coef(estresulte)
 ourfunctione<-function(x){x/(x+b)}
 # make a plot
-ggplot(df,aes(x=taxrev_2024,y=artifshare)) + 
+ggplot(df,aes(x=taxrev_2024,y=artifshare)) +
   geom_point() +
   xlim(c(0,10*max(df$taxrev_2024)))+
   labs(title="Tax Revenues and Land Use across Municipalities in Norway",
@@ -345,8 +434,13 @@ Here is one way of complying with these properties:
 $$
 f(x,z) = \frac{s[w*x+(1-w)*z*\frac{x}{x+a}]}{s[w*x+(1-w)*z*\frac{x}{x+a}]+1}
 $$
+We can also write this function as $f(x,z) = \frac{g}{g+1}$, where $g = s[w x + (1-w) z \frac{x}{x+a}]$.
 
-In this formulation $w$ gives us a weight for each predictor $w,z$ and parameter $s$ is a scaling parameter. We need to keep $\frac{x}{x+a}$ as a factor to $z$ so that we can ensure $f(x=0,z)=0$. Parameter $a$ defines how quickly the effect from $z$ turns on. So that $z$ has no effect when $x=0$, and it has full effect only when $x$ gets large. Note that our weight parameter $w$ is sensitive to the units used in each explanatory variable, so it cannot be interpreted as a pure share paramater (it could be interpreted as such if we first normalised our data, which we do not).
+Our function has three parameters:
+
+-   $a$ (persons per km²) defines how quickly the effect of income $z$ turns on with density. We need to keep $\frac{x}{x+a}$ as a factor to $z$ so that we can ensure $f(x=0,z)=0$: income only affects land use where people live. At $x=a$ the income term has half of its full effect, and it has its full effect only when $x$ gets large. Note that $a$ has a different role here than in the population-only function above, so the two estimates cannot be compared.
+-   $w$ weighs the population term against the income term. It is sensitive to the units of the two explanatory variables (persons per km² against NOK per capita), so it cannot be interpreted as a pure share parameter. It could be, if we first normalised our data, which we do not, because it won't change the results. As $z$ is a much larger number than $x$, $w$ comes out close to 1.
+-   $s$ is a scaling parameter for the combined index.
 
 Ok so now let's estimate this function making use of our cross-sectional data variation.
 ```{r, message = FALSE, warning=FALSE}
@@ -354,7 +448,7 @@ estresulta<-nls(artifshare ~ (s*((w*popdens) + ((1-w)*taxrev_2024*(popdens/(popd
 summary(estresulta)
 ```
 
-And now we make a plot showing how our calibrated function performs. I have experimented a bit with three-dimensional plots, but found it did not look so tidy. So as an alternative, we make two-dimensional plots, and show the third dimension with fixed values for the second predictor.
+And now we make a plot showing how our calibrated function performs. As three-dimensional plots do not look so tidy, we make two-dimensional plots, and show the third dimension with fixed values for the second predictor.
 
 So here the first version, where we show the association between population density and artificial surface share, fixing tax revenue. The thicker plotted line is the case where tax revenue is fixed at its median level across municipalities (33289 NOK/capita).
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
@@ -401,7 +495,7 @@ ourfunctiona_5<-function(x){
 }
 
 
-ggplot(df,aes(x=popdens,y=artifshare,col=taxrev_2024)) + 
+ggplot(df,aes(x=popdens,y=artifshare,col=taxrev_2024)) +
   geom_point() +
   scale_colour_viridis_c()+
   labs(title="Population and Land Use across Municipalities in Norway",
@@ -420,7 +514,6 @@ ggplot(df,aes(x=popdens,y=artifshare,col=taxrev_2024)) +
 
 And then a second version, where we show the association between tax revenue and artificial surface share, fixing population density. The thicker plotted line is the case where population density is fixed at its median level across municipalities (12 capita/sqkm).
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
-## MM hier weiter
 
 # ggplot can't deal with functions that have two variables, so we need to fix one.
 ourfunctionat_1<-function(x){
@@ -455,7 +548,7 @@ ourfunctionat_5<-function(x){
 }
 
 
-ggplot(df,aes(x=taxrev_2024,y=artifshare,col=popdens)) + 
+ggplot(df,aes(x=taxrev_2024,y=artifshare,col=popdens)) +
   geom_point() +
   scale_colour_viridis_c()+
   xlim(c(0,10*80000))+
@@ -480,7 +573,15 @@ rm(estresulta,estresultp,b,ourfunction,ourfunctiona_1,ourfunctiona_2,ourfunction
 
 # 4. Analysis Step 2
 
-Now we use population projections to compute the population density for 2050 in each municipality. Then we plug both population density projections and economic income projections into our calibrated function in order to compute new artificial surface share in 2050 for each municipality.
+Now we project the artificial surface share to 2050 for each municipality. Population density in 2050 is the projected population (SSB table 14288) divided by the same available land as in 2024. Tax revenue per capita in 2050 is the 2024 value multiplied by the growth in GDP per capita of the county from 2024 to 2050, from the NOREG projections.
+
+We use the calibrated function from the previous step in differences. The projected change in the share is
+
+$$
+\Delta y = f(x_{2050}, z_{2050}) - f(x_{2024}, z_{2024}),
+$$
+
+and we add it to the observed share in 2024. So the function only determines the change, and each municipality keeps its current deviation from the fitted curve. For example, a municipality with more artificial surface than the curve predicts keeps that surplus. New artificial surface is the change in share times available land, counted in raster cells (1 cell = 1 ha). Where population declines, the change can be negative. In step 4 we set negative changes to zero, so that existing artificial surface is not removed.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 # add projection to df
 df <- df %>% 
@@ -530,88 +631,320 @@ rm(mdfd_sf,mdfd,df,mask_poly)
 
 # 5. Analysis Step 3
 
-Now we need to define the eligibility of each non-artificial cell to turn into an artificial cell. We implement a process that takes into account current municipal plans for urban development, density, flood risk, slope, land use, and distance.
+## 5.1 Overview
 
-Step i) We import municipality-plan data on areas that are reserved for development. These areas get a default suitability of 100, while all other areas are allocated a default suitability of 10. In the ensuing steps we take different kinds of information into account to reduce this default suitability defined in step i).
+In this section we design and apply a process to define the suitability of each non-artificial cell to turn into an artificial cell in the projection. Suitability ranks the non-artificial cells within each municipality by how likely they are to become artificial. Absolute values do not matter, only relative rank does. We use a range of data sources to calibrate suitability econometrically. Here is an overview of the suitability factors we take into account:
 
-Step ii) We compute the proportion of artificial cells in a radius of 5 km. Then normalise the result to an indicator defined on [0;1]. This is an index of urbanisation potential based on given density of artificial surface around. We use it as a suitability reduction factor. Lower density reduces suitability more. This step represents attraction to urban clusters.
+-   Factor i) is the municipal land-use plans: areas reserved for development (housing and business as of 2026, cabins as of 2025). Within each municipality, development first fills reserved areas and only goes elsewhere once reserves are used up.
+-   Factor ii) is population density in 2024 around each cell (persons/km², Gaussian kernel) from the population grid. This factor represents attraction to existing settlement.
+-   Factor iii) is flood awareness areas (NVE aktsomhetsområder for flom). This matters because flood areas lie along valley floors and coasts, close to where people live. Note that the awareness map covers rivers and streams with larger catchments, not small streams or flooding from the sea (storm surge, sea-level rise). Flood risk makes an area less desirable for development, all else equal.
+-   Factor iv) is slope. Steep terrain deters new development.
+-   Factor v) is land cover. Different types of land come with different likelihoods to become developed, all else equal.
+-   Factor vi) is distance of each cell to the nearest one populated in 2024. Larger distance reduces likelihood to become developed, all else equal.
 
-Step iii) We import NVE (Norwegian water directorate) data on flood risk. We then compute the proportion of current artificial areas in flood risk, and find that it is 18%. We use this result reduce suitability accordingly. All areas in flood risk get 82% reduced suitability.
+The time-varying data we use for the calibration of suitability come from gridded population panels (SSB) and building development statistics (SSB).
 
-Step iv) We import slope data and compute the empirical cumulative distribution of slope values observed for existing artificial surfaces. We then derive a suitability factor from this distribution, such that steeper terrain receives progressively lower suitability.
+## 5.2 Calibration
 
-Step v) We now rank current (non-artificial) land use categories by urbanisation potential. We base this on SSB's report "Planlagt utbygd areal
-2019 til 2030" by Rørholt & Steinnes (2020, p.30), where probabilities for different land types to become developed are provided based on historical development. Note category 310 (sown pastures and fields) does not exist in the current Grunnkart version, so we do not include it here. We define values in the following way. 320 Natural and seminatural grasslands are set equal to "åpen fastmark" get a value of 0.33. 520 Heathland and sub-alpine shrub get the same, a value of 0.33. 400, 410, 420, 440 all kinds of forest get a value of 0.43. 200 Annual cropland gets a value of 0.16. So if a cell is annual cropland, its eligibility gets reduced by 84%. If it is grassland, then it only gets reduced by 77%.
+### 5.2.1 Density, distance, slope, flood
 
-Step vi) Next we compute the distance of each cell to its closest artificial cell. Then we normalise it to an indicator defined on [0;1] and subtract the result from 1, so that 0 is furthest away. So this is again an eligibility reduction factor, which reduces eligibility depending on how far the closest artificial cell is located. This step represents edge expansion: A cell immediately adjacent to other artificicial area is easier to develop.
+We have no reliable time series of the land cover map, but we do have time-varying population grids (250 m resolution) from SSB. We use the 2016 and 2024 data as a proxy to observe instances where new settlement occurred. From these instances we compute the relative odds of different areas within municipalities to become developed, depending on their specific characteristics.
 
-Step vii) We then compute the product of the results from steps i) to vi). This specification implies that cells must score reasonably well across several dimensions to achieve a high eligibility score, rather than compensating poor performance on one criterion with exceptionally high performance on another. Finally, we uniformise the distribution of suitability by computing the national percentile rank for each cell. This provides the final suitability value for each cell. This last step improves the visualisation of the suitability maps, and it makes no difference to the allocation pattern in the model, because that only depends on relative rank. A suitability percentile of 0.95 implies that a cell is more suitable for urban development than 95% of all eligible cells nationally.
+We define an $event$ as a 250 m cell that had no residents in 2016 and at least 5 residents in 2024. Cells that went from 0 to 1-4 residents are left out of the calibration: they mostly reflect people moving into existing dwellings (or registering a cabin as their home), not necessarily new development. The comparison group is all cells that were unpopulated in both years. Only cells where at least half the area is available land are included (cells that are mostly water do not qualify as useful comparisons).
+
+For each cell $i$ we measure, at the 2016 state:
+
+-   population density in the surroundings, $\tilde{x}_i$ (persons/km², Gaussian kernel)
+-   distance to the nearest populated cell, $d_i$
+-   mean slope, $slope_i$
+-   share of the cell in a flood-risk area, $flood_i$
+
+We then estimate a logit model with municipality fixed effects. This uses only variation within municipalities, which matches how our model works: the amount of new artificial surface per municipality comes from steps 1-2, and the suitability map only needs to rank cells within each municipality. The model is
+
+$$
+\ln \frac{P_i}{1-P_i} = \alpha_m + \beta_x \ln(\tilde{x}_i + \tilde{x}_0) + \beta_d \ln(d_i) + \beta_{s,m} \, slope_i + \beta_f \, flood_i
+$$
+
+where
+
+-   $P_i$ is the probability that cell $i$, unpopulated in 2016, has at least 5 residents in 2024,
+-   $\alpha_m$ is a fixed effect for municipality $m$,
+-   $\tilde{x}_i$ is the local population density around cell $i$ in 2016 (persons/km²), from the population grid smoothed with a Gaussian kernel of scale $\sigma$. The tilde marks that this is a local density around a single cell, unlike the municipal density $x_m$,
+-   $\tilde{x}_0$ is a background density (persons/km²). It keeps the logarithm defined where no one lives nearby ($\tilde{x}_i = 0$), and below it differences in local density have almost no effect,
+-   $d_i$ is the distance (m) from cell $i$ to the nearest cell populated in 2016,
+-   $\beta_{s,m}$ is the municipality-specific slope coefficient, $\beta_{s,m} = \beta_s + \gamma_s (\ln x_m - \operatorname{median}_m(\ln x_m))$,
+-   $x_m$ is the population density of municipality $m$ in 2024, as in section 3 (`popdens`), so $\ln x_m - \operatorname{median}_m(\ln x_m)$ is its logarithm centred at the median municipality,
+-   $slope_i$ is the mean slope of the cell (slope raster units),
+-   $flood_i$ is the share of the cell in a flood-risk area.
+
+In tests, new settlement in sparsely populated municipalities was clearly more sensitive to slope than in dense municipalities, hence the municipality-specific slope coefficient. We also tested municipality-specific coefficients for distance, local population density and flood risk. Distance pointed the same way, but the effect was small and not significant. Density and flood showed no clear pattern. So those coefficients are the same everywhere. Population density already carries more weight in dense municipalities without an interaction, because in sparse municipalities it is close to zero almost everywhere.
+
+The model is linear in the log-odds, so each term acts as a factor that multiplies the odds of an event. Because events are rare, odds and probabilities are almost the same, so the product of the factors is proportional to the relative chance of new settlement. This is the structure of our suitability map. The density factor is therefore $(\tilde{x}_i + \tilde{x}_0)^{\beta_x}$. We estimate the model on a case-control sample: all events and a random 5% of non-events. In a logit model, sampling non-events at a lower rate only shifts the intercept. With municipality fixed effects, this shift is absorbed by $\alpha_m$, so the coefficients on density, distance, slope and flood are unaffected. Standard errors are clustered by municipality, because neighbouring cells are not independent. We choose the kernel scale $\sigma$ and the background density $\tilde{x}_0$ by a small grid search (highest likelihood). Background density can be thought of as moving the log function to the left, so that we ensure that a density value of zero does not return minus infinity.
+
+We use the calibrated factors for density (suitability factor ii), flood risk (suitability factor iii), slope (suitability factor iv) and distance (suitability factor vi). Because all four are estimated together, each coefficient is net of the others. For example, the density effect is not confounded by distance to settlement.
+
+Land cover (factor v) cannot be calibrated this way, because we do not know what land cover the new settlement cells had before they were developed. For land cover we use SSB table 11441 instead (see next subsection).
+```{r, results = 'hide', message = FALSE, warning=FALSE}
+# a) Covariates on the 250 m population grid
+# available land share. Artificial land counts as available, since it may have
+# been built after 2016.
+avail_codes   <- c(199,200,320,400,410,420,440,520)
+unavail_codes <- c(600,611,623,631,720,810,910,1100,1200,9900)
+avail_c <- terra::classify(lcma, cbind(c(avail_codes, unavail_codes),
+                                       c(rep(1,length(avail_codes)), rep(0,length(unavail_codes)))),
+                           others = NA)
+avail_c <- terra::project(avail_c, tmpl, method = "average")
+# municipality id
+mm_u <- terra::project(mm, "EPSG:25833")
+mm_u$kid <- seq_len(nrow(mm_u))
+kom_c <- terra::rasterize(mm_u, tmpl, field = "kid")
+# municipal log population density 2024 (from step 1), centred at the median
+# municipality. kid is the row number of mm, so we match via kommunenummer.
+cal_lpd_med <- median(log(dfd$popdens), na.rm = TRUE)
+kid_lpd <- data.frame(kid = seq_len(nrow(mm)),
+                      lpd = log(dfd$popdens[match(mm$kommunenummer, dfd$kommunenummer)]) - cal_lpd_med)
+# slope (raster units, mean per 250 m cell)
+slope_c <- terra::project(terra::rast(file.path(sfp,"dt1_slope_INCA_EPSG3035_100m_Byte.tif")),
+                          tmpl, method = "average")
+# share of the cell in a flood-risk area
+flood_c <- terra::classify(terra::rast(file.path(ffp,"Flom_AktsomhetOmr_form.tif")), cbind(NA, 0))
+flood_c <- terra::project(flood_c, tmpl, method = "average")
+# distance (m) to the nearest cell populated in 2016
+dist_c <- terra::distance(terra::classify(pop16_r, cbind(0, NA)))
+rm(avail_codes, unavail_codes, mm_u)
+gc()
+
+# b) Sample
+cal_st <- c(pop16_r, pop24_r, avail_c, kom_c, slope_c, flood_c, dist_c)
+names(cal_st) <- c("pop16","pop24","avail","kid","slope","flood","dist")
+cal_df <- terra::as.data.frame(cal_st, cells = TRUE, na.rm = TRUE)
+cal_df <- cal_df %>%
+  filter(pop16 == 0, avail >= 0.5, pop24 == 0 | pop24 >= 5) %>%
+  mutate(event = as.integer(pop24 >= 5)) %>%
+  left_join(kid_lpd, by = "kid") %>%
+  filter(!is.na(lpd))
+set.seed(2026)
+cal_df <- cal_df %>% filter(event == 1 | runif(n()) < 0.05)
+rm(cal_st, avail_c, kom_c, slope_c, flood_c, dist_c)
+gc()
+
+# c) Grid search over kernel scale sigma (m) and background density x~_0 (d0, persons/km2)
+cal_sigmas <- c(500, 1000, 2000)
+cal_d0s    <- c(5, 10, 20, 50)
+cal_grid <- list()
+for (sg in cal_sigmas){
+  cal_df$dens <- terra::extract(pop_density(pop16_r, sg), cal_df$cell)[,1]
+  for (d0 in cal_d0s){
+    m <- fixest::feglm(event ~ log(dens + d0) + log(dist) + slope + slope:lpd + flood | kid,
+                       data = cal_df, family = binomial, notes = FALSE, warn = FALSE)
+    cal_grid[[length(cal_grid)+1]] <- data.frame(sigma = sg, d0 = d0, loglik = as.numeric(logLik(m)),
+                                                 beta_dens = unname(coef(m)[1]))
+  }
+}
+cal_grid <- bind_rows(cal_grid) %>% arrange(desc(loglik))
+rm(m, sg, d0)
+
+# d) Final model with the best sigma and x~_0 (d0)
+cal_sigma <- cal_grid$sigma[1]
+cal_d0    <- cal_grid$d0[1]
+cal_df$dens <- terra::extract(pop_density(pop16_r, cal_sigma), cal_df$cell)[,1]
+cal_m <- fixest::feglm(event ~ log(dens + cal_d0) + log(dist) + slope + slope:lpd + flood | kid,
+                       data = cal_df, family = binomial, notes = FALSE)
+cf <- coef(cal_m)
+calib <- list(sigma = cal_sigma, d0 = cal_d0,
+              lpd_median  = cal_lpd_med,           # centring of municipal log density
+              beta_dens   = unname(cf[grep("^log\\(dens", names(cf))]),
+              beta_dist   = unname(cf["log(dist)"]),
+              beta_slope  = unname(cf["slope"]),
+              gamma_slope = unname(cf[grepl("slope", names(cf)) & grepl("lpd", names(cf))]),
+              beta_flood  = unname(cf["flood"]))
+rm(cf, kid_lpd)
+```
+
+The calibration sample: cells with new settlement 2016–2024 (events) and cells that stayed unpopulated (non-events). All events are included, but only a random 5% of the non-events (see above), so the ratio in the table is not the actual ratio in Norway.
+```{r, message = FALSE, warning=FALSE}
+knitr::kable(data.frame(Group = c("Non-events (5% sample)", "Events"),
+                        Cells = as.vector(table(cal_df$event))),
+             format.args = list(big.mark = " "))
+```
+
+We estimate the model for each combination of kernel scale $\sigma$ (`r paste(cal_sigmas, collapse = ", ")` m) and background density $\tilde{x}_0$ (`r paste(cal_d0s, collapse = ", ")` persons/km²), and keep the one with the highest log-likelihood. The best fit is $\sigma$ = `r calib$sigma` m and $\tilde{x}_0$ = `r calib$d0` persons/km². Across all combinations tested, the density coefficient $\beta_x$ ranges from `r round(min(cal_grid$beta_dens), 2)` to `r round(max(cal_grid$beta_dens), 2)`. The smallest kernel (500 m) has fitted best in all runs so far, and smaller kernels are not meaningful on a 250 m grid. So within municipalities, new settlement is drawn by people in the immediate neighbourhood rather than by the size of the surrounding urban region. Attraction to larger urban regions works between municipalities, and steps 1-2 already capture it.
+
+Here we print the estimated coefficients and fit of the model (standard errors clustered by municipality):
+```{r, message = FALSE, warning=FALSE}
+summary(cal_m, cluster = ~kid)
+```
+
+The coefficients above are on the log-odds scale, which is hard to read. The following table turns them into factors: how many times more likely a cell is to be settled when one characteristic changes and everything else stays the same. A factor of 0.5 means half as likely, and 2 means twice as likely. Strictly these are odds ratios, but settlement is rare, so odds and probabilities are almost the same. The model is additive in log-odds, so the factors multiply. That is why the suitability map in section 5.3 is the product of the factors; the last column gives the step where each one enters. Only the slope effect differs between municipalities, through $\gamma_s$. We show it for a sparse municipality (10th percentile of municipal population density), the median municipality and a dense one (90th percentile). The density, distance and flood factors are the same in all three columns.
+```{r, message = FALSE, warning=FALSE}
+lpd_q <- log(quantile(dfd$popdens, c(.1, .5, .9), na.rm = TRUE)) - calib$lpd_median
+b_dist  <- rep(calib$beta_dist, 3)   # the same in all municipalities
+b_slope <- calib$beta_slope + calib$gamma_slope * lpd_q
+data.frame(
+  Factor = c("Density: 1000 vs 10 persons/km²",
+             "Distance: 1000 m vs 250 m to nearest settlement",
+             "Slope: 10 vs 0 (slope raster units)",
+             "Flood: fully in flood-risk area vs none"),
+  Sparse = c(((1000 + calib$d0)/(10 + calib$d0))^calib$beta_dens, 4^b_dist[1], exp(10*b_slope[1]), exp(calib$beta_flood)),
+  Median = c(((1000 + calib$d0)/(10 + calib$d0))^calib$beta_dens, 4^b_dist[2], exp(10*b_slope[2]), exp(calib$beta_flood)),
+  Dense  = c(((1000 + calib$d0)/(10 + calib$d0))^calib$beta_dens, 4^b_dist[3], exp(10*b_slope[3]), exp(calib$beta_flood)),
+  Used_in_map = c("yes (step ii)", "yes (step vi)", "yes (step iv)", "yes (step iii)")
+) %>% knitr::kable(digits = 3, col.names = c("Comparison","Sparse municipality","Median municipality",
+                                             "Dense municipality","Used in map"))
+rm(lpd_q, b_dist, b_slope)
+```
+
+### 5.2.2 Land cover
+
+The population grid cannot tell us what land cover new settlement replaced, because the land cover map already shows those cells as built up. Instead we use SSB table 11441, which counts new buildings by the land type registered 10 years before. We use new homes (building type "Bolig", number of buildings) for 2016-2025. These are the dominant source of new artificial surface and the same period as the population-grid calibration.
+
+The numbers of new homes per land type say little on their own, since most land is forest. We need the development rate per km² of each land type, and it must be compared at similar distance from settlement. Farmland lies close to towns, so it would otherwise look attractive just because of where it is. Table 11441 gives the numbers by distance to the nearest urban settlement (tettsted). For the denominator we compute the available area of each land cover class in the same distance bands from the land cover map. Grunnkart does not have SSB's settlement boundaries, so we approximate urban settlements from the 2024 population grid: connected groups of populated 250 m cells with at least 200 residents (SSB's settlement definition also uses 200 residents). Then:
+
+$$
+\text{factor}_k = \frac{\sum_b n_{k,b}}{\sum_b A_{k,b} \, \dfrac{n_{forest,b}}{A_{forest,b}}}
+$$
+
+where $n_{k,b}$ is the number of new homes on land type $k$ in distance band $b$ and $A_{k,b}$ is the available area of land type $k$ in band $b$. This is the development rate of land type $k$ relative to forest, pooled over distance bands. The land types are matched as follows: Grunnkart forest (400, 410, 420, 440) to "Skog", annual cropland (200) to "Fulldyrka jord", grassland (320) to "Ikke fulldyrka jord", and heath and shrub (520) to "Åpen fastmark". The match is approximate. Finally we divide by the largest factor, so all factors lie in [0;1]. Only the ratios matter for the ranking.
+
+```{r, results = 'hide', message = FALSE, warning=FALSE}
+# a) Urban settlement proxy: 8-connected clusters of populated cells (2024) with >= 200 residents
+# (terra::patches is slow on the full grid, so we label the clusters directly on
+# the populated cells only: each cell repeatedly takes the smallest label among
+# itself and its 8 neighbours until nothing changes.)
+pc  <- which(terra::values(pop24_r)[,1] > 0)                 # populated cells
+prc <- terra::rowColFromCell(pop24_r, pc)
+nbr <- lapply(list(c(-1,-1),c(-1,0),c(-1,1),c(0,-1),c(0,1),c(1,-1),c(1,0),c(1,1)), function(o)
+  match(terra::cellFromRowCol(pop24_r, prc[,1] + o[1], prc[,2] + o[2]), pc))
+lab <- seq_along(pc)
+repeat {
+  new <- lab
+  for (k in nbr) new <- pmin(new, lab[k], na.rm = TRUE)
+  if (identical(new, lab)) break
+  lab <- new
+}
+clus_pop <- ave(terra::values(pop24_r)[pc,1], lab, FUN = sum)   # residents of each cell's cluster
+tt <- terra::init(pop24_r, NA)
+tt[pc[clus_pop >= 200]] <- 1
+rm(pc, prc, nbr, lab, new, clus_pop)
+# b) Distance bands as in table 11441: inside settlement (incl. expansion), 0-1 km, 1-3 km, > 3 km
+band_r <- terra::classify(terra::distance(tt),
+                          rbind(c(-1, 0.5, 1), c(0.5, 1000, 3), c(1000, 3000, 5), c(3000, Inf, 6)),
+                          right = FALSE)
+# c) Available area (km2) of each land cover group per band, on the 250 m grid
+lc_grp <- terra::classify(lcma, cbind(c(400,410,420,440,200,320,520), c(1,1,1,1,2,3,4)), others = 0)
+lc_grp <- terra::mask(lc_grp, lcma)
+lc_sh  <- terra::project(terra::segregate(lc_grp, classes = 1:4), tmpl, method = "average")
+names(lc_sh) <- c("forest","crop","grass","heath")
+lc_den <- terra::zonal(lc_sh, band_r, fun = "sum", na.rm = TRUE)
+names(lc_den)[1] <- "band"
+lc_den <- lc_den %>%
+  mutate(across(c(forest, crop, grass, heath), ~ .x * 0.0625)) %>%   # 250 m cells -> km2
+  pivot_longer(-band, names_to = "lc", values_to = "km2") %>%
+  mutate(band = as.character(band))
+# d) Numerator: new homes 2016-2025 by land type and band from table 11441
+lc_num <- nb %>%
+  filter(var == "NyeBygninger", btype == "1", year %in% as.character(2016:2025),
+         lclass %in% c("17","15","16","18")) %>%
+  mutate(lc   = c("17"="forest","15"="crop","16"="grass","18"="heath")[lclass],
+         band = c("01"="1","02"="1","03"="3","05"="5","06"="6")[dist]) %>%
+  group_by(band, lc) %>% summarise(n = sum(value, na.rm = TRUE), .groups = "drop")
+# e) Rates relative to forest, by band and pooled over bands
+lc_tab <- lc_num %>% inner_join(lc_den, by = c("band","lc")) %>%
+  group_by(band) %>% mutate(forest_rate = n[lc == "forest"] / km2[lc == "forest"],
+                            rel = (n / km2) / forest_rate) %>% ungroup()
+# (rel is computed first: summarise() evaluates in order, so a summed km2 would
+# otherwise replace the per-band km2 used in the expected count)
+lc_pooled <- lc_tab %>% group_by(lc) %>%
+  summarise(rel = sum(n) / sum(km2 * forest_rate), new_homes = sum(n), km2 = sum(km2)) %>%
+  select(lc, new_homes, km2, rel)
+lc_factor <- setNames(lc_pooled$rel / max(lc_pooled$rel), lc_pooled$lc)
+rm(tt, band_r, lc_grp, lc_sh, lc_num)
+gc()
+```
+
+The development rate is the number of new homes 2016–2025 per km² of available land of a given type. The table shows the pooled rate of each land type relative to forest, computed as in the formula above. A value of 2 means twice as many new homes per km² as on forest at the same distance from settlement. The factor used in step v) is the pooled rate divided by its largest value, in order to scale it to [0;1]. The last column shows how many new homes each row is based on.
+
+We use the pooled rate rather than rates for each distance band. Far from settlements (more than 3 km), cropland has `r round(lc_tab$rel[lc_tab$lc == "crop" & lc_tab$band == "6"], 1)` times the forest rate, because new homes are often built on farmland around existing farms. That effect is about closeness to existing settlement, which factors ii) and vi) already capture.
+```{r, message = FALSE, warning=FALSE}
+lc_pooled %>%
+  mutate(factor = lc_factor[lc]) %>%
+  slice(match(c("forest","crop","grass","heath"), lc)) %>%
+  mutate(lc = c(forest="Forest (400-440)", crop="Annual cropland (200)",
+                grass="Grassland (320)", heath="Heath and shrub (520)")[lc]) %>%
+  select(lc, rel, factor, new_homes) %>%
+  knitr::kable(digits = c(0,2,2,0), format.args = list(big.mark = " "),
+               col.names = c("Land cover","Rate relative to forest","Scaled factor (v)","New homes 2016-2025"))
+```
+
+## 5.3 Baseline suitability
+
+Now we create a baseline suitability map based on the data and calibrated factors described above. Here is the process description, step by step:
+
+-   Import factor i) Plan reserves. Municipality-plan data on reserved areas. New artificial surface is allocated inside reserved areas first, until they are filled up.
+-   Import factor ii) Population density. The calibrated population density factor, scaled so that the densest cell gets a value of 1.
+-   Import factor iii) Flood risk. Cells in flood-awareness areas get the calibrated factor `r round(exp(calib$beta_flood),digits=2)`, all other cells a factor of 1.
+-   Import factor iv) Slope. The calibrated slope factor, which is municipality-specific and equal to 1 on flat land. The slope coefficient depends on the municipality's population density. We limit that density to the range between the 5th and 95th percentile of municipalities, so the linear interaction is not extrapolated to the very densest municipalities (where it would otherwise turn the slope effect positive). The coefficient is also capped at zero, so slope never increases suitability.
+-   Import factor v) Land cover. The calibrated land cover factor. Already artificial cells (class 199) and classes 600, 611, 623, 631, 720, 810, 910, 1100, 1200 and 9900 are not available for development and get 0. Classes 400,410,420,440 get the factor for forest (`r round(lc_factor[["forest"]],digits=2)`), class 200 gets the factor for cropland (`r round(lc_factor[["crop"]],digits=2)`), class 320 gets the factor for grassland (`r round(lc_factor[["grass"]],digits=2)`), and class 520 gets the factor for heath and shrub (`r round(lc_factor[["heath"]],digits=2)`).
+-   Import factor vi) Distance. The calibrated distance factor, based on the distance to the nearest cell populated in 2024. Cells inside or next to settlement get a factor of 1, and the factor falls steeply with distance. The calibration only covers distances of at least 250 m, so shorter distances are set to 250 m.
+-   Step vii) Suitability map. We compute the product of the factors ii) to vi). The calibrated model is additive in log-odds, so the factors multiply. A low factor on one criterion can be offset by high factors on others, but a factor of 0 (unavailable land cover) cannot. We then uniformise the distribution by computing the national percentile rank of this product among all eligible cells (cells that are not already artificial and not unavailable land cover). Finally, we combine it with the reserve tier from step i): suitability = (percentile + reserve)/2. Reserve cells therefore lie in [0.5;1] and all other eligible cells in [0;0.5], so every reserve cell ranks above every non-reserve cell. The rescaling improves the visualisation of the suitability maps and makes no difference to the allocation, which only depends on relative rank. Within each tier, a percentile of 0.95 implies that a cell scores better on steps ii) to vi) than 95% of all eligible cells nationally.
+
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 ## Step i) Arealreserver
 # a) Import, reproject, rasterize
-brv <- terra::vect(file.path(afp,"G6_ArealreserveBolig_2025.shp"))
-nrv <- terra::vect(file.path(afp,"G6_ArealreserveNaring_2025.shp"))
-frv <- terra::vect(file.path(afp,"fritidsbygg_2024.shp"))
+# Latest versions (delivered 2026-09-23): housing 2026, business 2026, cabins 2025.
+# The files are zipped shapefiles (.shz), which terra reads directly. The housing
+# file is in WGS 84 (longitude/latitude), the others in UTM 33N; project() below
+# handles both.
+brv <- terra::vect(file.path(afp,"2026-09-23-arealreserver_til_boligbebyggelse_2026.shz"))
+nrv <- terra::vect(file.path(afp,"2026-09-23-arealreserver_til_naeringsbebyggelse_2026.shz"))
+frv <- terra::vect(file.path(afp,"2026-09-23-arealreserver_til_fritidsbebyggelse_2025.shz"))
 brv<-terra::project(brv,lcm)
 nrv<-terra::project(nrv,lcm)
 frv<-terra::project(frv,lcm)
-brr<-terra::rasterize(brv,lcm)
-nrr<-terra::rasterize(nrv,lcm)
-frr<-terra::rasterize(frv,lcm)
+# A cell counts as reserve if its centre lies inside a reserve polygon, which
+# roughly means at least half of it is covered. (Exact fractional coverage with
+# cover=TRUE was tested but takes about 25 minutes for the whole country.)
+brr<-terra::rasterize(brv,lcm,background=0)
+nrr<-terra::rasterize(nrv,lcm,background=0)
+frr<-terra::rasterize(frv,lcm,background=0)
 # b) Aggregate
-brr[is.na(brr)]<-0
-nrr[is.na(nrr)]<-0
-frr[is.na(frr)]<-0
-arr<-brr+frr+nrr
-# right some areas overlap, and that's because we use reserve areas from different years.
-# anyway, we just treat everything as 1.
-arr[arr==2]<-1
-# c) mask and impose suitability 100 for reserve areas, 10 for all other.
+# Some reserve types overlap (they come from different years). A cell is
+# reserve if it is reserve in any of the three layers.
+arr<-max(c(brr,nrr,frr))
+# c) s1r is a binary tier: 1 = reserve, 0 = no reserve. Plans are binding, so
+# in step vii) every reserve cell is ranked above every non-reserve cell.
 s1r <- mask(arr,lcma)
-s1r[s1r==1]<-100
-s1r[s1r==0]<-10
+s1r <- terra::ifel(s1r>0,1,0)
 # d) clean up
 rm(brv,nrv,frv,brr,nrr,frr,arr)
 gc()
 
-## Step ii) Density
-# a) Make a target map. 1 is artificial, 0 is everything else.
-targetr <- lcma
-targetr[targetr==199]<-1
-targetr[targetr>1]<-0
-# b) Make it coarser from 1ha to 4ha (because MM's laptop can't handle the focal function otherwise)
-targetrc <- terra::aggregate(targetr,fact=2,fun=mean)
-# c) Make a round moving window of 5km radius
-w = terra::focalMat(targetrc,5000,type = "circle")
-w[w>0]<-1 # all artificial cells get the same weight of 1
-# d) run the focal function to compute the sum of artificial cells within 5km radius for each cell
-r_sum <- terra::focal(targetrc,w,fun=sum,na.policy = "omit")
-# e) Disaggregate again using interpolation
-r_fine <- terra::disagg(r_sum,fact=2,method="bilinear")
-# f) Then we need to align extents using interpolation
-r_fine_a <- terra::resample(r_fine,lcma,method="bilinear")
-# g) normalise and make an index, gives us the result
-# adding a 0.01 to it ensures that we do not get cases of zero suitability (those would otherwise dominate the other factors later in the multiplication)
-s2r <- 0.01 + 0.99 * r_fine_a/max(values(r_fine_a),na.rm=T)
-# h) clean up
-rm(targetr,targetrc,w,r_sum,r_fine,r_fine_a)
+## Step ii) Population density (calibrated, see section 5.2)
+# a) 2024 population density with the calibrated kernel scale (250 m grid, EPSG:25833)
+dens24 <- pop_density(pop24_r, calib$sigma)
+# b) bring it to the land cover grid (smooth surface, so bilinear is fine)
+dens24 <- terra::project(dens24, lcma, method = "bilinear")
+dens24 <- terra::mask(dens24, lcma)
+dens24[dens24 < 0] <- 0   # remove tiny negative values from interpolation
+# c) calibrated factor (x~_i + x~_0)^beta_x (local density plus background
+# density), normalised to 1 at the highest density. x~_0 > 0 means the factor
+# never reaches zero, so no artificial floor is needed.
+dens_max <- terra::global(dens24, "max", na.rm = TRUE)[[1]]
+s2r <- ((dens24 + calib$d0)/(dens_max + calib$d0))^calib$beta_dens
+# d) clean up
+rm(dens24, dens_max)
 gc()
 
 ## Step iii) Flood risk
 # a) Import
 flood <- terra::rast(file.path(ffp,"Flom_AktsomhetOmr_form.tif"))
-# b) Find out proportion of current artificial areas in flood risk areas
-df<-as.data.frame(cbind(values(lcma),values(flood)))
-colnames(df)<-c("cover","flood")
-df<-df %>% filter(cover==199)
-gc()
-fprop<-(df %>% filter(flood==1) %>% nrow())/nrow(df)
-# b) Allocate adjustment values and save
-flood[flood==1]<-fprop
-flood[is.na(flood)]<-1
+# b) Calibrated factor exp(beta_f) for cells in a flood-risk area, 1 elsewhere
+# (beta_f from section 5.2). The raster is 1 inside flood-risk areas, NA outside.
+flood[flood==1] <- exp(calib$beta_flood)
+flood[is.na(flood)] <- 1
 s3r <- flood
 # c) clean up
-rm(flood,df,fprop)
+rm(flood)
 
 ## Step iv) Slope
 # a) Import and align
@@ -620,263 +953,343 @@ slop<-crop(slop,lcm)
 slop<-mask(slop,lcm)
 slop <- resample(slop, lcm, method = "bilinear")
 slop[is.na(slop)]<-0
-# b) FInd out slope of current artificial areas
-df<-as.data.frame(cbind(values(lcma),values(slop)))
-colnames(df)<-c("cover","slope")
-df<-df %>% filter(cover==199)
-gc()
-# c) Create suitability reduction based on CDF of current slope
-s4rfun<-ecdf(df$slope)
-s4r<-1-terra::app(slop, fun = s4rfun) # inverse of cdf
+# b) Municipality-specific slope coefficient beta_s,m = beta_s + gamma_s * l_m
+# (section 5.2), where l_m is the centred log population density of the
+# municipality. We clamp l_m to the 5-95% range across municipalities, so the
+# linear interaction is not extrapolated to the very densest municipalities
+# (where it would otherwise turn the slope effect positive).
+lpd <- log(dfd$popdens[match(mm$kommunenummer, dfd$kommunenummer)]) - calib$lpd_median
+lpd_lim <- quantile(lpd, c(.05, .95), na.rm = TRUE)
+lpd <- pmin(pmax(lpd, lpd_lim[1]), lpd_lim[2])
+mm_beta <- mm
+mm_beta$beta_s <- calib$beta_slope + calib$gamma_slope * lpd
+# safety cap: slope never increases suitability
+mm_beta$beta_s <- pmin(mm_beta$beta_s, 0)
+beta_s_r <- terra::rasterize(mm_beta, lcma, field = "beta_s")
+# cells on municipality borders that rasterize misses get the median municipality's coefficient
+beta_s_r[is.na(beta_s_r)] <- calib$beta_slope
+# c) Calibrated factor exp(beta_s,m * slope), 1 on flat land
+s4r <- exp(beta_s_r * slop)
 # d) clean up
-rm(slop,df,s4rfun)
+rm(slop, lpd, lpd_lim, mm_beta, beta_s_r)
+gc()
 
-## Step v) Current land cover
-# a) Baseline is lcm
-s5r<-lcma
-# b) unavailable
-s5r[s5r %in% c(600,611,623,631,720,810,910,1100,1200,9900)]<-0
-# c) unavailable because already artificial
-s5r[s5r %in% c(199)]<-0
-# d) grass
-s5r[s5r == 320]<-0.33
-# e) heathland and shrub
-s5r[s5r == 520]<-0.33
-# f) forest
-s5r[s5r %in% c(400,410,420,440)]<-0.43
-# g) agricultural land
-s5r[s5r == 200]<-0.16
+## Step v) Current land cover (factors from SSB table 11441, see section 5.2)
+# Unavailable land cover and already artificial cells get 0 (not eligible);
+# the four available classes get the calibrated relative development rates.
+s5r <- terra::classify(lcma, rbind(
+  cbind(c(600,611,623,631,720,810,910,1100,1200,9900), 0),  # unavailable
+  cbind(199, 0),                                              # already artificial
+  cbind(c(400,410,420,440), lc_factor[["forest"]]),          # forest
+  cbind(200, lc_factor[["crop"]]),                           # annual cropland
+  cbind(320, lc_factor[["grass"]]),                          # grassland
+  cbind(520, lc_factor[["heath"]])))                         # heath and shrub
 
 ## Step vi) Distance
-# a) Make a target map, 1 is artificial, all else is NA
-targetr <- lcma
-targetr[targetr==199]<-1
-targetr[targetr>1]<-NA
-# b) Compute distance of each cell to the target
+# Distance to the nearest populated cell in 2024 (calibrated, see section 5.2).
+# a) Target map on the 100 m land cover grid: 1 inside a 250 m cell populated
+# in 2024, NA elsewhere. We go via polygons so that the 250 m cells are
+# reproduced exactly on the 100 m grid in EPSG:3035.
+pop_poly <- terra::as.polygons(terra::ifel(pop24_r > 0, 1, NA), dissolve = TRUE)
+pop_poly <- terra::project(pop_poly, lcma)
+targetr  <- terra::rasterize(pop_poly, lcma)
+# b) Distance (m) of each cell to the nearest populated cell
 distm <- terra::distance(targetr)
-distm<-terra::mask(distm,lcmb)
-# c) Then our adjustment map
-s6r <- 1-distm/max(values(distm),na.rm=T)
-s6ra<-s6r # one version for the s6r plot
-s6r[is.na(s6r)]<-1 # override the masking from lcmb, just so we can get a continuous map. We'll mask out lcmb later.
+distm <- terra::mask(distm, lcmb)
+# c) Calibrated factor (max(d,250)/250)^beta. The calibration only covers
+# distances of at least 250 m (one grid cell), so shorter distances are set to
+# 250 m: cells inside or next to settlement get factor 1.
+distm <- terra::ifel(distm < 250, 250, distm)
+s6r <- (distm/250)^calib$beta_dist
+s6ra <- s6r # one version for the s6r plot
+s6r[is.na(s6r)] <- 1 # override the masking from lcmb, just so we can get a continuous map. We'll mask out lcmb later.
 # d) Clean up
-rm(distm,targetr)
+rm(distm, targetr, pop_poly)
+gc()
 
-## Step vii) Create our final eligibility map as a product of all
-elig_r_1 <- s1r
-elig_r_2 <- s1r*s2r
-elig_r_3 <- s1r*s2r*s3r
-elig_r_4 <- s1r*s2r*s3r*s4r
-elig_r_5 <- s1r*s2r*s3r*s4r*s5r
-elig_r_6 <- s1r*s2r*s3r*s4r*s5r*s6r
-# compute percentile rank
-v <- terra::values(elig_r_6)
+## Step vii) Create our final suitability map
+# a) Product of steps ii) to vi)
+other_r <- s2r*s3r*s4r*s5r*s6r
+# b) Keep only eligible cells. s5r is 0 for already artificial and for
+# unavailable land cover. Setting these to NA before ranking means the
+# percentile is taken among eligible cells only.
+other_r <- terra::mask(other_r,s5r,maskvalues=c(0,NA))
+# c) National percentile rank of the product among eligible cells
+v <- terra::values(other_r)
 pr <- rank(v, na.last="keep",ties.method = "average") / sum(!is.na(v))
-prr <- elig_r_6
-terra::values(prr)<-pr
+p_r <- other_r
+terra::values(p_r)<-pr
+rm(v,pr)
+# d) Two-tier score (binding plans): reserve cells in [0.5;1], all other
+# eligible cells in [0;0.5]. Within each tier, cells are ordered by the
+# percentile from c).
+prr <- (p_r + s1r)/2
+# e) reserve cells among eligible cells, for the diagnostic in step 4
+res_elig <- terra::mask(s1r,prr)
+rm(other_r,p_r)
+gc()
 # save individual inputs
 s_r<-c(s1r,s2r,s3r,s4r,s5r,s6ra)
-names(s_r)<-c("i) Default suitability","ii) Density reduction factor",
-                 "iii) Flood risk reduction factor",
-                 "iv) Slope reduction factor",
-                 "v) Land cover reduction factor",
-                 "vi) Distance reduction factor")
+names(s_r)<-c("i) Plan reserve (1 = reserve)","ii) Population density factor",
+                 "iii) Flood risk factor",
+                 "iv) Slope factor",
+                 "v) Land cover factor",
+                 "vi) Distance factor")
 ## Prepare case area plots
 oslo_ext <- ext(4300000, 4400000, 4020000, 4120000)
 hallingdal_ext <- ext(4200000, 4350000, 4100000, 4250000) 
-lofoten_ext <- ext(4400000, 4650000, 4900000, 5150000) 
-finnmark_ext <- ext(4750000, 5200000, 5050000, 5500000) 
+alta_ext <- ext(4806000, 4856000, 5228000, 5278000)
 ```
 
-Now let's look closer at some case areas, to better see what we do here. For easier orientation we add Open Street Map data to the plots.
+Now let's look closer at some case areas, to better see what we do here. For easier orientation we add main roads from OpenStreetMap (motorway, trunk and primary) to the plots. The roads are stored in the folder "ancillary" and only downloaded if they are missing there.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 # OSM data
 # A function to download roads data for specific shapes within Norway
-osm_get_streets<-function(kext,lcm){
+# The OSM (Overpass) server sometimes fails temporarily, so we try a few times.
+# If all attempts fail, the function returns NULL and the maps are drawn without roads.
+osm_get_streets<-function(kext,lcm,tries=3){
   # crop and reproject lcm
   k_lcm<-crop(lcm,kext,mask=T)
   k_lcm_w84 <- project(k_lcm, "EPSG:4326")
-  # download roads
-  roads <- k_lcm_w84 %>% 
-    sf::st_bbox() %>% 
-    osmdata::opq() %>%
-    osmdata::add_osm_feature(key="highway",value = c("motorway","trunk","primary")) %>% 
-    osmdata_sf()
-  # reproject
-  roads_t <- roads$osm_lines %>% 
-    terra::vect() %>%
-    terra::project(lcm)
-  # return result
-  return(roads_t)
+  for (i in seq_len(tries)) {
+    roads_t <- tryCatch({
+      # download roads
+      roads <- k_lcm_w84 %>%
+        sf::st_bbox() %>%
+        osmdata::opq() %>%
+        osmdata::add_osm_feature(key="highway",value = c("motorway","trunk","primary")) %>%
+        osmdata_sf()
+      # reproject
+      roads$osm_lines %>%
+        terra::vect() %>%
+        terra::project(lcm)
+    }, error = function(e) { message("OSM download failed (attempt ", i, "): ", conditionMessage(e)); NULL })
+    if (!is.null(roads_t)) return(roads_t)
+    Sys.sleep(20)
+  }
+  warning("OSM roads could not be downloaded; maps are drawn without roads.")
+  return(NULL)
 }
-# then run
-oslo_r<-osm_get_streets(oslo_ext,lcm)
-gc()
-hallingdal_r<-osm_get_streets(hallingdal_ext,lcm)
-gc()
-lofoten_r<-osm_get_streets(lofoten_ext,lcm)
-gc()
-finnmark_r<-osm_get_streets(finnmark_ext,lcm)
+# add roads to a map, if they were downloaded
+add_roads <- function(roads, e, ...) if (!is.null(roads)) plot(crop(roads, e), add = TRUE, ...)
+# Local road cache: roads are read from ancillary/roads_<area>.gpkg. Only if the
+# file is missing do we download from OSM, and a successful download is saved
+# there, so later knits do not depend on the Overpass server.
+get_roads <- function(area, kext){
+  f <- file.path(wfp, "ancillary", paste0("roads_", area, ".gpkg"))
+  if (file.exists(f)) return(terra::vect(f))
+  roads <- osm_get_streets(kext, lcm)
+  if (!is.null(roads)) {
+    dir.create(dirname(f), showWarnings = FALSE)
+    terra::writeVector(roads[, intersect(c("osm_id","highway"), names(roads))], f, overwrite = TRUE)
+  }
+  roads
+}
+oslo_r       <- get_roads("oslo", oslo_ext)
+hallingdal_r <- get_roads("hallingdal", hallingdal_ext)
+alta_r       <- get_roads("alta", alta_ext)
 gc()
 ```
 
 Here an example of the steps for the Oslo area.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 print("Oslo")
-plot(s_r,ext=oslo_ext)
+plot(crop(s_r,oslo_ext),maxcell=5e6, fun=function() add_roads(oslo_r,oslo_ext))
 ```
 
 And for Hallingdal
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 print("Hallingdal")
-plot(s_r,ext=hallingdal_ext)
+plot(crop(s_r,hallingdal_ext),maxcell=5e6, fun=function() add_roads(hallingdal_r,hallingdal_ext))
 ```
 
-And for Lofoten
+And for Alta
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
-print("Lofoten")
-plot(s_r,ext=lofoten_ext)
-```
-
-And for Finnmark
-```{r, results = 'hide', message = FALSE, warning=FALSE}
-print("Finnmark")
-plot(s_r,ext=finnmark_ext)
+print("Alta")
+plot(crop(s_r,alta_ext),maxcell=5e6, fun=function() add_roads(alta_r,alta_ext))
 gc()
 rm(s1r,s2r,s3r,s4r,s5r,s6ra)
 ```
 
-Then let's have a look at our resulting map of eligibility. Note that in our model only relative suitability matters within each municipality.
+Then let's have a look at our resulting suitability map. Note that in our model only relative suitability matters within each municipality.
 ```{r, results = 'hide', fig.height=7, message = FALSE, warning=FALSE}
 # Here is our raster
-plot(prr,main="Eligibility Map")
+plot(prr,maxcell=5e6, main="Suitability Map")
 # Make a layer with already urban cells
 urb<-lcma
 urb[urb==199]<-1
 urb[urb>1]<-NA
 # And add that
-plot(urb,col="black", add=T,legend=F)
+plot(urb,col="black", add=T,legend=F,maxcell=5e6)
 plot(lcmb,colNA="grey20",col="white",add=T,alpha=0.1,legend=F)
 ```
 
 Let's zoom in on a few smaller areas to see a bit more. 
 So here is the plot for Oslo area.
 ```{r, results = 'hide', fig.height=7, message = FALSE, warning=FALSE}
-plot(crop(prr,oslo_ext),main="Eligibility Map Oslofjord")
-plot(crop(urb,oslo_ext),col="black", add=T,legend=F)
-plot(crop(lcmb,oslo_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F)
-plot(crop(oslo_r,oslo_ext),add=T)
+plot(crop(prr,oslo_ext),maxcell=5e6, main="Suitability Map Oslofjord")
+plot(crop(urb,oslo_ext),col="black", add=T,legend=F,maxcell=5e6)
+plot(crop(lcmb,oslo_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F,maxcell=5e6)
+add_roads(oslo_r,oslo_ext)
 ```
 
 And let's zoom in on the Hallingdal area.
 ```{r, results = 'hide', fig.height=7, message = FALSE, warning=FALSE}
-plot(crop(prr,hallingdal_ext),main="Eligibility Map Hallingdal")
-plot(crop(urb,hallingdal_ext),col="black", add=T,legend=F)
-plot(crop(lcmb,hallingdal_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F)
-plot(crop(hallingdal_r,hallingdal_ext),add=T)
+plot(crop(prr,hallingdal_ext),maxcell=5e6, main="Suitability Map Hallingdal")
+plot(crop(urb,hallingdal_ext),col="black", add=T,legend=F,maxcell=5e6)
+plot(crop(lcmb,hallingdal_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F,maxcell=5e6)
+add_roads(hallingdal_r,hallingdal_ext)
 ```
 
-And on the Lofoten area.
+And on the Alta area.
 ```{r, results = 'hide', fig.height=7, message = FALSE, warning=FALSE}
-plot(crop(prr,lofoten_ext),main="Eligibility Map Lofoten")
-plot(crop(urb,lofoten_ext),col="black", add=T,legend=F)
-plot(crop(lcmb,lofoten_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F)
-plot(crop(lofoten_r,lofoten_ext),add=T)
+plot(crop(prr,alta_ext),maxcell=5e6, main="Suitability Map Alta")
+plot(crop(urb,alta_ext),col="black", add=T,legend=F,maxcell=5e6)
+plot(crop(lcmb,alta_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F,maxcell=5e6)
+add_roads(alta_r,alta_ext)
 ```
 
-And finally on Finnmark.
-```{r, results = 'hide', fig.height=7,message = FALSE, warning=FALSE}
-plot(crop(prr,finnmark_ext),main="Eligibility Map Finnmark")
-plot(crop(urb,finnmark_ext),col="black", add=T,legend=F)
-plot(crop(lcmb,finnmark_ext),colNA="grey20",col="white",add=T,alpha=0.1,legend=F)
-plot(crop(finnmark_r,finnmark_ext),add=T)
+## 5.4 Scenarios
+
+Besides the baseline, we define scenarios that rule out development on certain land cover types altogether:
+
+-   Baseline: the suitability map as defined above.
+-   No forest: no new artificial surface on forest (Grunnkart classes 400, 410, 420, 440).
+-   No agricultural land: no new artificial surface on annual cropland (Grunnkart class 200).
+
+"Impossible to develop" applies everywhere, including inside plan reserves. A scenario only removes cells from the eligible set; it does not change the ranking of the remaining cells. Allocation only depends on the ranking within each municipality, so the scenario allocation is the same as recomputing the suitability map with the excluded land cover set to zero. If a municipality's demand is larger than its remaining eligible cells, all of them are allocated and the rest spills over to neighbouring municipalities. Further scenarios can be added at a later stage.
+```{r, message = FALSE, warning=FALSE}
+scenarios <- list(
+  baseline  = list(label = "Baseline",       exclude = integer(0)),
+  no_forest = list(label = "No forest",      exclude = c(400,410,420,440)),
+  no_agri   = list(label = "No agric. land", exclude = c(200))
+)
+data.frame(Scenario = sapply(scenarios, `[[`, "label"),
+           Excluded_classes = sapply(scenarios, function(s) if (length(s$exclude)) paste(s$exclude, collapse = ", ") else "none")) %>%
+  knitr::kable(row.names = FALSE, col.names = c("Scenario","Excluded Grunnkart classes"))
 ```
 
 # 6. Analysis Step 4
 
-Now as the last step of our analysis we allocate new artificial cells to the land cover map. We do this on the basis of eligibility, defined by step 3. The number of cells to be added in each municipality comes from step 2. We implement the process as a loop across municipalities.
+## 6.1 Computation
+
+Now as the last step of our analysis we allocate new artificial cells to the land cover map. We do this on the basis of suitability, defined by step 3. The number of cells to be added in each municipality comes from step 2. In each municipality, the cells with the highest suitability are developed until the projected demand is met. If demand is larger than the number of eligible cells, all of them are developed, and the rest spills over to neighbouring municipalities. It goes to the most suitable remaining cells in the municipalities that share a border, after their own demand has been placed. If these are full too, it goes one ring further out, and so on. Suitability is a national percentile, so scores can be compared across municipalities, and remaining reserve cells in the neighbours come first. Spill-over only happens when a municipality has no eligible land left, not when its reserves are used up. Demand that cannot be placed anywhere stays unallocated; the allocation rate in section 6.2 shows how much. We run the allocation once for each scenario. A scenario only removes land cover types from the eligible cells.
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 gc()
-# first mask our eligibility map with lcmb
+# first mask our suitability map with lcmb
 elig_rf<-mask(prr,lcmb)
 # first define negative artificial surface change as zero change.
 dfd$artif_chg[dfd$artif_chg<0]<-0
 # we need character municipality identification codes (otherwise rasterize will return levels)
 mmc<-mm
 mmc$kommunenummer <- as.character(mmc$kommunenummer)
-# Extract eligibility values for each municipality
-elig_df <- terra::extract(elig_rf, mmc)
-colnames(elig_df)<-c("ID","elig")
-# and then i also want kommunenummer
-elig_df$kommunenummer <- mmc$kommunenummer[elig_df$ID]
-# now compute the thresholds in a loop across municipalities
-dfd['elig_tld']<-NA
-dfd['dupl_elig_warn']<-NA
-for(i in 1:nrow(dfd)){
-  if(dfd$artif_chg[i]>0){
-    # for debugging
-    # print(dfd$munic[i])
-    # operation
-    tmpv <- sort(elig_df$elig[elig_df$kommunenummer==dfd$kommunenummer[i]],decreasing = T)
-    hdupl <- tmpv[duplicated(tmpv)][1] # find the highest duplicated eligibility value
-    dfd$elig_tld[i] <- tmpv[dfd$artif_chg[i]]
-    dfd$dupl_elig_warn <- if(hdupl < dfd$elig_tld[i]){"Ok"} else {"Warning! Duplicates!"}
-    rm(tmpv,hdupl)
+dfd$kommunenummer <- as.character(dfd$kommunenummer)
+# a) One table of all eligible cells: municipality, suitability, reserve, land cover, cell number
+alloc_df <- terra::extract(c(elig_rf, res_elig, lcma), mmc, cells = TRUE)
+colnames(alloc_df) <- c("ID","elig","res","lc","cell")
+alloc_df <- alloc_df[!is.na(alloc_df$elig), ]
+alloc_df$lc <- as.numeric(as.character(alloc_df$lc))   # land cover code (also if read as a category)
+alloc_df$kommunenummer <- mmc$kommunenummer[alloc_df$ID]
+# sort once: by municipality, most suitable cells first
+alloc_df <- alloc_df[order(alloc_df$kommunenummer, -alloc_df$elig), ]
+# b) Neighbouring municipalities (shared border; 100 m tolerance because
+# borders in the file do not always line up exactly)
+kn  <- mmc$kommunenummer
+nbm <- terra::relate(terra::buffer(terra::simplifyGeom(mmc, 50), 100), mmc, relation = "intersects")
+diag(nbm) <- FALSE
+# c) Allocation function: drop the excluded land cover classes, then take the
+# top cells in each municipality up to its demand. Demand a municipality
+# cannot place on its own land spills over to the best remaining cells in
+# the bordering municipalities, then to their neighbours, and so on.
+# Columns: kommunenummer = where the cell is, origin = whose demand it serves.
+allocate <- function(exclude){
+  d <- alloc_df[!(alloc_df$lc %in% exclude), c("kommunenummer","elig","res","lc","cell")]
+  d$rank   <- sequence(rle(d$kommunenummer)$lengths)   # rank within municipality (table is sorted)
+  d$demand <- dfd$artif_chg[match(d$kommunenummer, dfd$kommunenummer)]
+  take     <- !is.na(d$demand) & d$rank <= d$demand
+  d$origin <- ifelse(take, d$kommunenummer, NA)
+  # demand left over after local allocation
+  got   <- table(factor(d$kommunenummer[take], levels = dfd$kommunenummer))
+  short <- setNames(floor(dfd$artif_chg) - as.vector(got), dfd$kommunenummer)
+  for (m in names(sort(short[short > 0], decreasing = TRUE))){
+    if (!m %in% kn) next
+    need <- short[[m]]; ring <- m; seen <- m
+    while (need > 0){
+      ring <- setdiff(kn[colSums(nbm[match(ring, kn), , drop = FALSE]) > 0], seen)
+      if (!length(ring)) break                       # no more municipalities to reach
+      seen <- c(seen, ring)
+      cand <- which(!take & d$kommunenummer %in% ring)
+      if (!length(cand)) next                        # neighbours full: go one ring further
+      pick <- cand[order(-d$elig[cand])][seq_len(min(need, length(cand)))]
+      take[pick] <- TRUE; d$origin[pick] <- m
+      need <- need - length(pick)
+    }
   }
+  d[take, c("kommunenummer","origin","elig","res","lc","cell")]
 }
-# now set the threholds for those municipalities where there is no urbanisation to 100
-dfd$elig_tld[is.na(dfd$elig_tld)]<-100
-# now merge with our municipality spatial vector
-mdfd <- merge(mm,dfd,by="kommunenummer")
-# then rasterize
-eligtld_r<-terra::rasterize(mdfd,lcma,field="elig_tld")
-# good and now the raster of new artificial cells
-newart_r<-lcma
-newart_r[newart_r>0]<-NA
-# new cells where eligibilty is at least as large as the minimum threhold
-newart_r[elig_rf>=eligtld_r]<-1
+# d) Run all scenarios, and make a raster of new artificial cells for each
+alloc <- lapply(scenarios, function(s) allocate(s$exclude))
+newart_sc <- lapply(alloc, function(a){ r <- terra::init(lcma, NA); r[a$cell] <- 1; r })
+newart_r <- newart_sc$baseline
+# e) Per municipality: eligible cells, reserve cells, and in each scenario the
+# cells allocated inside the municipality, and the spill-over received from
+# and sent to other municipalities
+count_by_mun <- function(k) as.vector(table(factor(k, levels = dfd$kommunenummer)))
+dfd$elig_cells <- count_by_mun(alloc_df$kommunenummer)
+dfd$res_cells  <- count_by_mun(alloc_df$kommunenummer[alloc_df$res == 1])
+for (nm in names(scenarios)){
+  a  <- alloc[[nm]]
+  sp <- a$origin != a$kommunenummer
+  dfd[[paste0("alloc_", nm)]]     <- count_by_mun(a$kommunenummer)
+  dfd[[paste0("spill_in_", nm)]]  <- count_by_mun(a$kommunenummer[sp])
+  dfd[[paste0("spill_out_", nm)]] <- count_by_mun(a$origin[sp])
+}
+rm(a, sp)
+# f) Baseline threshold per municipality (lowest suitability that was developed; 100 = none)
+tld <- tapply(alloc$baseline$elig, alloc$baseline$kommunenummer, min)
+dfd$elig_tld <- unname(tld[dfd$kommunenummer])
+dfd$elig_tld[is.na(dfd$elig_tld)] <- 100
+mdfd <- merge(mmc, dfd, by = "kommunenummer")
+eligtld_r <- terra::rasterize(mdfd, lcma, field = "elig_tld")
+rm(tld, nm)
+gc()
 ```
 
+## 6.2 Baseline results
+
 Here a plot of the result. A bit difficult to see when looking at the whole country.
-```{r, results = 'hide', fig.height=7, message = FALSE, warning=FALSE}
+```{r, results = 'hide', dpi=150, fig.height=7, message = FALSE, warning=FALSE}
 # Here is our raster
-plot(elig_rf,colNA="grey40",main="Eligibility Map with New Artificial Surface in Red")
-# And add urban layer
-plot(urb,col="black", add=T,legend=F)
-# and add the new ones
-plot(newart_r,colour="red",add=T,legend=F)
+plot(elig_rf,colNA="grey40",maxcell=5e6, main="Suitability Map with New Artificial Surface in Red")
+# Urban and new cells are aggregated to 600 m (a 600 m cell is drawn if any of its
+# 100 m cells is set). Otherwise plot() thins the raster for the whole country by
+# sampling, and most single new cells would not be drawn.
+plot(terra::aggregate(urb, fact = 6, fun = "max", na.rm = TRUE), col="black", add=T,legend=F,maxcell=5e6)
+plot(terra::aggregate(newart_r, fact = 6, fun = "max", na.rm = TRUE), col="red",add=T,legend=F,maxcell=5e6)
 ```
 
 Zooming into Oslo we can see a bit more.
-```{r, results = 'hide', fig.height=7, message = FALSE, warning=FALSE}
-plot(crop(elig_rf,oslo_ext),colNA="grey40",main="Eligibility Map Oslofjord with New Artificial Surface in Red")
-plot(crop(urb,oslo_ext),col="black", add=T,legend=F)
-plot(crop(newart_r,oslo_ext),col="red", add=T,legend=F)
-plot(crop(oslo_r,oslo_ext),add=T)
+```{r, results = 'hide', dpi=150, fig.height=7, message = FALSE, warning=FALSE}
+plot(crop(elig_rf,oslo_ext),colNA="grey40",maxcell=5e6, main="Suitability Map Oslofjord with New Artificial Surface in Red")
+plot(crop(urb,oslo_ext),col="black", add=T,legend=F,maxcell=5e6)
+plot(crop(newart_r,oslo_ext),col="red", add=T,legend=F,maxcell=5e6)
+add_roads(oslo_r,oslo_ext)
 ```
 
 And let's zoom in on the Hallingdal area.
-```{r, results = 'hide', fig.height=7,  message = FALSE, warning=FALSE}
-plot(crop(elig_rf,hallingdal_ext),colNA="grey40",main="Eligibility Map Hallingdal with New Artificial Surface in Red")
-plot(crop(urb,hallingdal_ext),col="black", add=T,legend=F)
-plot(crop(newart_r,hallingdal_ext),col="red", add=T,legend=F)
-plot(crop(hallingdal_r,hallingdal_ext),add=T)
+```{r, results = 'hide', dpi=150, fig.height=7,  message = FALSE, warning=FALSE}
+plot(crop(elig_rf,hallingdal_ext),colNA="grey40",maxcell=5e6, main="Suitability Map Hallingdal with New Artificial Surface in Red")
+plot(crop(urb,hallingdal_ext),col="black", add=T,legend=F,maxcell=5e6)
+plot(crop(newart_r,hallingdal_ext),col="red", add=T,legend=F,maxcell=5e6)
+add_roads(hallingdal_r,hallingdal_ext)
 ```
 
-Zoom in on the Lofoten area.
-```{r, results = 'hide', fig.height=7,  message = FALSE, warning=FALSE}
-plot(crop(elig_rf,lofoten_ext),colNA="grey40",main="Eligibility Map Lofoten with New Artificial Surface in Red")
-plot(crop(urb,lofoten_ext),col="black", add=T,legend=F)
-plot(crop(newart_r,lofoten_ext),col="red", add=T,legend=F)
-plot(crop(lofoten_r,lofoten_ext),add=T)
-```
-
-Zoom in on the Finnmark area.
-```{r, results = 'hide', fig.height=7,  message = FALSE, warning=FALSE}
-plot(crop(elig_rf,finnmark_ext),colNA="grey40",main="Eligibility Map Finnmark with New Artificial Surface in Red")
-plot(crop(urb,finnmark_ext),col="black", add=T,legend=F)
-plot(crop(newart_r,finnmark_ext),col="red", add=T,legend=F)
-plot(crop(finnmark_r,finnmark_ext),add=T)
+And on the Alta area.
+```{r, results = 'hide', dpi=150, fig.height=7,  message = FALSE, warning=FALSE}
+plot(crop(elig_rf,alta_ext),colNA="grey40",maxcell=5e6, main="Suitability Map Alta with New Artificial Surface in Red")
+plot(crop(urb,alta_ext),col="black", add=T,legend=F,maxcell=5e6)
+plot(crop(newart_r,alta_ext),col="red", add=T,legend=F,maxcell=5e6)
+add_roads(alta_r,alta_ext)
 ```
 
 Here is the allocation rate.
@@ -885,12 +1298,151 @@ sr<-round(100*((sum(dfd$artif_chg)-sum(values(newart_r),na.rm=T))/sum(dfd$artif_
 print(paste0("Predicted artificial surface change was allocated with ",sr," % error margin."))
 ```
 
-# 7. Result Plots and Tables
+Because plans are binding, each municipality first fills its reserve areas. New artificial surface only goes outside reserves once they are used up. The table below shows how much of the projected demand the current reserves can absorb, and lists the municipalities where demand exceeds reserves. The ones with the largest excess demand are listed first.
+```{r, message = FALSE, warning=FALSE}
+dfd <- dfd %>%
+  mutate(res_absorbed = pmin(artif_chg,res_cells),
+         res_share = ifelse(artif_chg>0,res_absorbed/artif_chg,NA))
+print(paste0("Share of projected new artificial surface absorbed by current reserves (national): ",
+             round(100*sum(dfd$res_absorbed)/sum(dfd$artif_chg),digits=1)," %"))
+dfd %>%
+  filter(artif_chg>res_cells) %>%
+  select(munic,artif_chg,res_cells,res_share) %>%
+  arrange(res_share) %>%
+  knitr::kable(digits=2,col.names=c("Municipality","New cells (demand)","Reserve cells","Share absorbed"))
+```
 
-To be added, depending on what we want to zoom into. Cities? Specific area cases? Land cover transformation tables? For the time being, we just export some raster maps and calculation tables.
+## 6.3 Scenario results
+
+New artificial surface (red) in each scenario for three case areas: the Oslo area, Hallingdal and Alta. The background shows today's land cover in simplified classes, with existing artificial surface in black.
+```{r, results = 'hide', message = FALSE, warning=FALSE}
+# simplified land cover for the map background
+lc_simple <- terra::classify(lcma, rbind(cbind(c(400,410,420,440), 1),   # forest
+                                         cbind(200, 2),                  # cropland
+                                         cbind(320, 3),                  # grassland
+                                         cbind(520, 4),                  # heath and shrub
+                                         cbind(199, 5)),                 # existing artificial surface
+                             others = 6)                                  # unavailable land cover and water
+#            forest     cropland   grassland  heath      artificial unavailable
+lc_cols <- c("#1b7837", "#ffd92f", "#a6d96a", "#a6611a", "black",   "#9e9e9e")
+plot_scenarios <- function(e, roads, area){
+  bg <- terra::crop(lc_simple, e)
+  par(mfrow = c(1, length(scenarios)), mar = c(1, 1, 3, 1))
+  for (nm in names(scenarios)) {
+    plot(bg, col = lc_cols, breaks = seq(0.5, 6.5, 1), legend = FALSE, axes = FALSE,
+         maxcell = 5e6, main = paste0(area, ": ", scenarios[[nm]]$label))
+    plot(terra::crop(newart_sc[[nm]], e), col = "red", add = TRUE, legend = FALSE, maxcell = 5e6)
+    add_roads(roads, e, col = "grey35", lwd = 0.6)
+  }
+  legend("bottomleft", inset = c(0.01, 0.08), xpd = NA, fill = c(lc_cols, "red"), bg = "white", cex = 0.9,
+         legend = c("Forest","Cropland","Grassland","Heath and shrub","Existing artificial","Unavailable","New artificial"))
+}
+```
+
+Oslo area.
+```{r, results = 'hide', dpi=150, fig.width=15, fig.height=5.5, message = FALSE, warning=FALSE}
+plot_scenarios(oslo_ext, oslo_r, "Oslo area")
+```
+
+Hallingdal.
+```{r, results = 'hide', dpi=150, fig.width=15, fig.height=5.5, message = FALSE, warning=FALSE}
+plot_scenarios(hallingdal_ext, hallingdal_r, "Hallingdal")
+```
+
+Alta.
+```{r, results = 'hide', dpi=150, fig.width=15, fig.height=5.5, message = FALSE, warning=FALSE}
+plot_scenarios(alta_ext, alta_r, "Alta")
+```
+
+# 7. Land transformation table
+
+Land transformation 2024–2050 in each scenario, for the whole country and for the three case areas. The case areas are the rectangular map extents as in the previous sections, not municipalities. One cell is 1 ha. The columns show:
+
+-   Forest, Cropland, Grassland, Heath/shrub: hectares of new artificial surface on each land type, and in brackets the share of the current stock of that land type in the area that is lost by 2050.
+-   Total: all new artificial surface, the sum of the four land type columns. No other land cover can be developed.
+-   In reserves: the share of the total that lies inside plan reserves.
+-   Spill-over: the part of the total that serves the demand of another municipality, because that municipality ran out of eligible cells (section 6.1). It is already included in the land type columns and the total.
+
+The second table lists the spill-over flows behind the spill-over column: for each scenario, which municipality ran out of eligible cells (From), which neighbouring municipality received its remaining demand (To), and how many hectares.
+```{r, message = FALSE, warning=FALSE}
+lc_name <- function(lc) dplyr::case_when(lc %in% c(400,410,420,440) ~ "Forest",
+                                         lc == 200 ~ "Cropland",
+                                         lc == 320 ~ "Grassland",
+                                         lc == 520 ~ "Heath/shrub",
+                                         TRUE ~ "Other")
+areas <- list("Norway" = NULL, "Oslo area" = oslo_ext, "Hallingdal" = hallingdal_ext, "Alta" = alta_ext)
+lc_types <- c("Forest","Cropland","Grassland","Heath/shrub")
+# current stock (ha) of each land type in each area
+lc_stock <- lapply(areas, function(e){
+  f <- terra::freq(if (is.null(e)) lcma else terra::crop(lcma, e))
+  k <- lc_name(f$value)
+  sapply(lc_types, function(t) sum(f$count[k == t]))
+})
+# hectares with the share of the current stock in brackets, e.g. "1 234 (0.85 %)".
+# nbsp is a non-breaking space, so numbers are not broken across lines in the table.
+nbsp <- " "
+ha_pct <- function(n, s) ifelse(s > 0, paste0(format(n, big.mark = nbsp), nbsp, "(",
+                                              formatC(100 * n / s, format = "f", digits = 2), nbsp, "%)"),
+                                format(n, big.mark = nbsp))
+scen_tab <- bind_rows(lapply(names(scenarios), function(nm){
+  a  <- alloc[[nm]]
+  xy <- terra::xyFromCell(lcma, a$cell)
+  bind_rows(lapply(names(areas), function(ar){
+    e  <- areas[[ar]]
+    a2 <- if (is.null(e)) a else a[xy[,1] >= xmin(e) & xy[,1] <= xmax(e) & xy[,2] >= ymin(e) & xy[,2] <= ymax(e), ]
+    k  <- lc_name(a2$lc)
+    n  <- unname(sapply(lc_types, function(t) sum(k == t)))   # unnamed, so the table gets no row names
+    s  <- unname(lc_stock[[ar]])
+    data.frame(Area = ar, Scenario = scenarios[[nm]]$label,
+               Forest = ha_pct(n[1], s[1]), Cropland = ha_pct(n[2], s[2]),
+               Grassland = ha_pct(n[3], s[3]), Heath = ha_pct(n[4], s[4]),
+               Total = nrow(a2),
+               In_reserves = if (nrow(a2) > 0) 100 * mean(a2$res == 1) else NA,
+               Spill_over = sum(a2$origin != a2$kommunenummer))
+  }))
+}))
+scen_tab %>%
+  mutate(Area = factor(Area, levels = names(areas))) %>%
+  arrange(Area) %>%
+  knitr::kable(digits = c(0,0,0,0,0,0,0,1,0), format.args = list(big.mark = nbsp), row.names = FALSE,
+               align = c("l","l","r","r","r","r","r","r","r"),
+               col.names = c("Area","Scenario","Forest [ha (% of stock)]","Cropland [ha (% of stock)]",
+                             "Grassland [ha (% of stock)]","Heath/shrub [ha (% of stock)]",
+                             "Total [ha]","In reserves [%]","Spill-over [ha]"))
+rm(lc_stock, ha_pct, nbsp)
+# Spill-over between municipalities, by scenario
+spill_tab <- bind_rows(lapply(names(scenarios), function(nm){
+  a <- alloc[[nm]]; a <- a[a$origin != a$kommunenummer, ]
+  if (!nrow(a)) return(NULL)
+  a %>% count(origin, kommunenummer, name = "ha") %>%
+    mutate(Scenario = scenarios[[nm]]$label,
+           From = dfd$munic[match(origin, dfd$kommunenummer)],
+           To   = dfd$munic[match(kommunenummer, dfd$kommunenummer)])
+}))
+if (nrow(spill_tab)) {
+  spill_tab %>% arrange(Scenario, From, desc(ha)) %>% select(Scenario, From, To, ha) %>%
+    knitr::kable(format.args = list(big.mark = " "), col.names = c("Scenario","From","To","Spill-over [ha]"))
+} else cat("No spill-over in any scenario.\n")
+```
+
+
+# 8. Write results
+
 ```{r, results = 'hide', message = FALSE, warning=FALSE}
 writeRaster(newart_r,file.path(wfp,"results","newartif.tif"),overwrite=T)
+# one raster of new artificial cells per scenario
+for (nm in names(scenarios)) writeRaster(newart_sc[[nm]], file.path(wfp,"results",paste0("newartif_",nm,".tif")), overwrite=T)
 writeRaster(round(elig_rf,digits=3),file.path(wfp,"results","eligtif.tif"),overwrite=T)
 writeRaster(eligtld_r,file.path(wfp,"results","eligtldtif.tif"),overwrite=T)
-write_xlsx(dfd %>% select(-c(municipality.x,municipality.y)),file.path(wfp,"results","calculationdf.xlsx"))
+write_xlsx(dfd %>% select(-any_of(c("municipality.x","municipality.y"))),file.path(wfp,"results","calculationdf.xlsx"))
 ```
+
+# 9. Ideas for future extensions
+
+-   Endringstall at municipality level will be published in 2027 and can be used to refine the calibration of the model. In particular, the demand model (steps 1-2) is calibrated on cross-sectional variation, and the income effect depends somewhat on the choice of income variable and functional form. Calibrating on changes over time might identify it more cleanly.
+-   The model could run projections separately for cabins, housing, and business. This will require substantial adjustments to both the demand component and the suitability component of the model.
+-   Energy as an additional driver for artificial surface demand would be nice to capture in a future version of the model. It would need its own suitability logic (wind, solar and hydropower are sited very differently from buildings).
+-   Update the land cover basis to the new vector version of Grunnkart, rasterised on the same 100 m grid. A 50 m grid is possible, but the slope, flood and population inputs are coarser, so the gain would be limited.
+-   Cabin reserves: within the reserve tier, cabin reserves compete with housing and business reserves on the same factors. The density factor favours housing, so cabin reserves fill last. Cabin reserves could get their own density factor or tier.
+-   Protected areas: the model does not yet use data on protected areas, so development can in principle happen inside national parks and nature reserves. Miljødirektoratet's dataset of protected areas (verneområder) could be used to make national parks and nature reserves unavailable, and perhaps to give landscape protection areas a reduced factor. Markagrensa could be added for the Oslo area.
+-   Regional coordination scenario: once a municipality's own reserves are used up, its demand could go to remaining housing and business reserves in neighbouring municipalities before it builds outside reserves locally. This would represent regional plans that steer growth, such as the regional plan for Oslo and Akershus.

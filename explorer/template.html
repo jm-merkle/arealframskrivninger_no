@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New artificial surface in Norway to 2050: results explorer</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff;
+  --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,0.10);
+  --s100:#cce3fd; --s200:#9dc8f7; --s300:#6aabf1; --s400:#338ced; --s500:#2370cd; --s600:#1757ac; --s700:#0e3d7e;
+  --forest:#1b7837; --crop:#ffd92f; --grass:#a6d96a; --heath:#a6611a; --other:#9c9c9c;
+  --artif:#000000; --unavail:#9e9e9e; --fresh:#6baed6; --new:#ff0000;
+}
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink2:#9c9c9c;
+          --grid:#303030; --axis:#474747; --ring:rgba(255,255,255,0.10); }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--page); color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; }
+body { display: flex; flex-direction: column; }
+header { padding: 12px 16px 8px; }
+h1 { font-size: 18px; margin: 0 0 2px; font-weight: 600; }
+.sub { color: var(--ink2); font-size: 13px; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 20px; padding: 8px 16px 12px; align-items: end; }
+.controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink2); }
+input[type=range] { width: 140px; accent-color: var(--s500); }
+select, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis);
+  border-radius: 6px; padding: 5px 8px; min-width: 160px; }
+button { min-width: 0; cursor: pointer; }
+button:hover, select:hover { border-color: var(--ink2); }
+main { flex: 1; display: grid; grid-template-columns: 1fr 400px; gap: 12px; padding: 0 16px 16px; min-height: 0; }
+#map { border-radius: 8px; box-shadow: 0 0 0 1px var(--ring); min-height: 420px; }
+aside { background: var(--surface); border-radius: 8px; box-shadow: 0 0 0 1px var(--ring);
+  padding: 14px 16px; overflow-y: auto; }
+aside h2 { font-size: 17px; margin: 0; font-weight: 600; }
+aside h3 { font-size: 13px; margin: 18px 0 6px; font-weight: 600; }
+.note { color: var(--ink2); font-size: 12px; line-height: 1.4; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.tile { border-radius: 6px; box-shadow: 0 0 0 1px var(--ring); padding: 8px 10px; }
+.tile .v { font-size: 20px; font-weight: 600; }
+.tile .l { font-size: 12px; color: var(--ink2); margin-top: 2px; }
+.legend-row { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink2); margin-bottom: 6px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.bars { display: grid; grid-template-columns: 92px 1fr 64px; gap: 6px 8px; align-items: center; font-size: 12px; }
+.bars .name { color: var(--ink2); }
+.bars .name.cur { color: var(--ink); font-weight: 600; }
+.bars .track { display: flex; gap: 2px; height: 16px; }
+.bars .seg { height: 100%; }
+.bars .seg:first-child { border-radius: 4px 0 0 4px; }
+.bars .seg:last-child { border-radius: 0 4px 4px 0; }
+.bars .seg:only-child { border-radius: 4px; }
+.bars .tot { text-align: right; font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink2); font-weight: 500; }
+th.cur, td.cur { font-weight: 600; }
+.tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink); font-size: 12px;
+  padding: 6px 8px; border-radius: 6px; box-shadow: 0 0 0 1px var(--ring), 0 2px 8px rgba(0,0,0,.15); display: none; z-index: 1000; }
+.leaflet-container { background: var(--page); font-family: inherit; }
+.grey-tiles { filter: grayscale(1) contrast(0.9) brightness(1.05); }
+.maplegend { background: var(--surface); color: var(--ink); padding: 8px 10px; border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--ring); font-size: 12px; line-height: 1.5; max-width: 230px;
+  max-height: 60vh; overflow-y: auto; }
+.maplegend .t { font-weight: 600; margin-bottom: 2px; }
+.maplegend .row { display: flex; align-items: center; gap: 6px; color: var(--ink2); }
+.maplegend .sw { width: 14px; height: 10px; margin: 0; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } #map { height: 60vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>New artificial surface in Norway 2025&ndash;2050</h1>
+  <div class="sub">Results explorer for the spatial allocation model (100 m cells). Pick a scenario and a municipality, or click a municipality on the map.</div>
+</header>
+<div class="controls">
+  <label>Scenario <select id="scen"></select></label>
+  <label>Municipality <select id="mun"></select></label>
+  <label>Map shows <select id="view">
+    <option value="grid">Grid (finer as you zoom in)</option>
+    <option value="mun">Municipality totals</option></select></label>
+  <label>Colour by <select id="metric"></select></label>
+  <label>Land cover background <input type="range" id="bgop" min="0" max="100" value="50"></label>
+  <label>New land opacity <input type="range" id="newop" min="10" max="100" value="60"></label>
+  <button id="reset" type="button">Show all of Norway</button>
+</div>
+<main>
+  <div id="map"></div>
+  <aside id="panel"></aside>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+/*__DATA__*/
+
+// ---------- setup ----------
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const LC = [ {k:'other', n:'Other'}, {k:'forest', n:'Forest'}, {k:'crop', n:'Cropland'},
+             {k:'grass', n:'Grassland'}, {k:'heath', n:'Heath and shrub'} ];
+const LC_ORDER = [1, 2, 3, 4, 0];                  // display order
+const RAMP = ['--s100','--s200','--s300','--s400','--s500','--s600','--s700'].map(css);
+const M = D.mun, NM = M.k.length, C = D.cells, NS = D.scen.key.length;
+const fmt = v => (v == null || isNaN(v)) ? '–' : Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const pct = v => (v == null || isNaN(v)) ? '–' : (Math.round(v * 10) / 10).toFixed(1) + ' %';
+
+// Per scenario and municipality: hectares by land type and in reserves (one cell = 1 ha)
+const ST = [];
+for (let s = 0; s < NS; s++) {
+  const bit = 1 << s, rows = [];
+  for (let m = 0; m < NM; m++) {
+    const r = {lc:[0,0,0,0,0], res:0, n:0};
+    for (let j = C.off[m]; j < C.off[m+1]; j++) if (C.s[j] & bit) { r.lc[C.lc[j]]++; r.res += C.res[j]; r.n++; }
+    rows.push(r);
+  }
+  ST.push(rows);
+}
+function sumRows(rows) {
+  const t = {lc:[0,0,0,0,0], res:0, n:0};
+  rows.forEach(r => { for (let i = 0; i < 5; i++) t.lc[i] += r.lc[i]; t.res += r.res; t.n += r.n; });
+  return t;
+}
+const col = (name, s) => M[name + '_' + D.scen.key[s]];
+const sum = a => a.reduce((x, y) => x + (y || 0), 0);
+
+// Map metrics (value per municipality for scenario s)
+// f: value per municipality; g: value per grid square (null = not available on the grid)
+const METRICS = [
+  {k:'alloc',  n:'New artificial land (ha)',   f:(m,s) => col('alloc', s)[m],    g: q => q.n},
+  {k:'dem',    n:'Demand 2025–2050 (ha)',      f:(m,s) => M.dem[m],              g: null},
+  {k:'res',    n:'Share in reserves (%)',      f:(m,s) => ST[s][m].n ? 100 * ST[s][m].res / ST[s][m].n : null, pct:true,
+                                               g: q => 100 * q.res / q.n},
+  {k:'forest', n:'Forest taken (ha)',          f:(m,s) => ST[s][m].lc[1],        g: q => q.lc[1]},
+  {k:'crop',   n:'Cropland taken (ha)',        f:(m,s) => ST[s][m].lc[2],        g: q => q.lc[2]},
+  {k:'grass',  n:'Grassland taken (ha)',       f:(m,s) => ST[s][m].lc[3],        g: q => q.lc[3]},
+  {k:'heath',  n:'Heath and shrub taken (ha)', f:(m,s) => ST[s][m].lc[4],        g: q => q.lc[4]},
+  {k:'sin',    n:'Spill-over received (ha)',   f:(m,s) => col('sin', s)[m],      g: null},
+];
+
+const state = {s: 0, m: -1, metric: 0, view: 'grid'};
+
+// ---------- controls ----------
+const selS = document.getElementById('scen'), selM = document.getElementById('mun'), selK = document.getElementById('metric');
+D.scen.label.forEach((l, i) => selS.add(new Option(l, i)));
+selM.add(new Option('All of Norway', -1));
+M.n.map((n, i) => [n, i]).sort((a, b) => a[0].localeCompare(b[0], 'nb'))
+   .forEach(([n, i]) => selM.add(new Option(n + ' (' + M.k[i] + ')', i)));
+METRICS.forEach((x, i) => selK.add(new Option(x.n, i)));
+selS.onchange = () => { state.s = +selS.value; update(); };
+selM.onchange = () => select(+selM.value, true);
+selK.onchange = () => { state.metric = +selK.value; update(); };
+document.getElementById('view').onchange = e => { state.view = e.target.value; update(); };
+document.getElementById('reset').onclick = () => select(-1, true);
+
+// ---------- map ----------
+const map = L.map('map', {preferCanvas: true, zoomSnap: 0.25}).setView([65, 14], 4.5);
+// Base map. OpenStreetMap's tile servers refuse requests without a Referer header, which is
+// what a browser sends for a page opened straight from disk (file://). Then use Esri's grey
+// canvas instead (also with ?base=esri, for testing).
+const useEsri = location.protocol === 'file:' || new URLSearchParams(location.search).get('base') === 'esri';
+if (useEsri) {
+  const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+  L.tileLayer(esri + 'World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19, maxNativeZoom: 16, attribution: 'Base map: Esri, HERE, Garmin, &copy; OpenStreetMap contributors'
+  }).addTo(map);
+  map.createPane('labels'); map.getPane('labels').style.zIndex = 450; map.getPane('labels').style.pointerEvents = 'none';
+  L.tileLayer(esri + 'World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19, maxNativeZoom: 16, pane: 'labels'}).addTo(map);
+} else {
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, className: 'grey-tiles',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(map);
+}
+// Grunnkart land cover, from the tiles/ folder next to this file (built by build_tiles.R)
+const BG_CLASSES = [['--forest','Forest'], ['--crop','Cropland'], ['--grass','Grassland'], ['--heath','Heath and shrub'],
+                    ['--artif','Existing artificial'], ['--unavail','Bare ground, glaciers, wetland'],
+                    ['--fresh','Lakes and rivers']];
+const bgLayer = L.tileLayer('tiles/{z}/{x}/{y}.png', {
+  minNativeZoom: 5, maxNativeZoom: 10, maxZoom: 19, zIndex: 5, opacity: 0.5,
+  attribution: 'Land cover: Grunnkart for arealregnskap'
+}).addTo(map);
+const op = {bg: 0.5, nw: 0.6};
+document.getElementById('bgop').oninput = e => { op.bg = e.target.value / 100; bgLayer.setOpacity(op.bg); drawLegend(); };
+document.getElementById('newop').oninput = e => { op.nw = e.target.value / 100; drawGrid(); drawCells(); };
+
+let breaks = [];
+const PCT_BREAKS = [20, 40, 60, 80];                               // shares: fixed classes, comparable everywhere
+function makeBreaks(vals) {
+  const pos = vals.filter(v => v != null && v > 0).sort((a, b) => a - b);
+  if (!pos.length) return [];
+  const q = p => pos[Math.min(pos.length - 1, Math.floor(p * pos.length))];
+  const nice = v => { if (v < 10) return Math.ceil(v); const e = Math.pow(10, Math.floor(Math.log10(v)) - 1); return Math.ceil(v / e) * e; };
+  const b = [1,2,3,4,5].map(i => nice(q(i / 6)));
+  return [...new Set(b)];
+}
+function colourOf(v, br = breaks) {
+  if (v == null) return css('--grid');
+  if (v <= 0) return RAMP[0];
+  let i = 0; while (i < br.length && v > br[i]) i++;
+  return RAMP[Math.min(i + 1, RAMP.length - 1)];
+}
+const metricVal = m => METRICS[state.metric].f(m, state.s);
+const gridMetric = () => METRICS[state.metric].g ? METRICS[state.metric] : METRICS[0];
+
+// ---------- grid ----------
+// Squares on a lat/lon grid that is close to square on the ground: rows of fixed height,
+// each row with a column width adjusted for its latitude. Size depends on the zoom level.
+// From zoom 11 the 100 m model cells are drawn, coloured by previous land cover.
+const SIZES = [[11, 0.1], [9, 1], [7, 5], [-99, 10]];          // [from zoom, km]
+const gridKm = () => SIZES.find(([z]) => map.getZoom() >= z)[1];
+const gcache = {};
+function grid(km, s) {
+  const key = km + '_' + s; if (gcache[key]) return gcache[key];
+  const d = km / 111.32, bit = 1 << s, G = new Map();
+  for (let j = 0; j < C.lat.length; j++) {
+    if (!(C.s[j] & bit)) continue;
+    const lat = C.lat[j] / 1e5, lon = C.lon[j] / 1e5, r = Math.floor(lat / d);
+    const dl = d / Math.cos((r + 0.5) * d * Math.PI / 180), c = Math.floor(lon / dl), k = r * 1e6 + c;
+    let q = G.get(k);
+    if (!q) { q = {r, c, dl, n: 0, res: 0, lc: [0,0,0,0,0]}; G.set(k, q); }
+    q.n++; q.res += C.res[j]; q.lc[C.lc[j]]++;
+  }
+  return gcache[key] = {d, G, sq: [...G.values()]};
+}
+function squareAt(latlng) {
+  const km = gridKm(); if (km < 1) return null;
+  const g = grid(km, state.s), r = Math.floor(latlng.lat / g.d);
+  const dl = g.d / Math.cos((r + 0.5) * g.d * Math.PI / 180);
+  return g.G.get(r * 1e6 + Math.floor(latlng.lng / dl)) || null;
+}
+map.createPane('grid'); map.getPane('grid').style.zIndex = 390;   // below the municipality outlines
+const gridLayer = L.layerGroup().addTo(map);
+let gbreaks = [];
+function drawGrid() {
+  gridLayer.clearLayers();
+  if (state.view !== 'grid') return;
+  const km = gridKm(), vb = map.getBounds().pad(0.3);
+  if (km < 1) {                                                    // 100 m cells in view
+    const bit = 1 << state.s, dlat = 50 / 111320;
+    for (let j = 0; j < C.lat.length; j++) {
+      if (!(C.s[j] & bit)) continue;
+      const lat = C.lat[j] / 1e5, lon = C.lon[j] / 1e5;
+      if (!vb.contains([lat, lon])) continue;
+      const dlon = dlat / Math.cos(lat * Math.PI / 180);
+      L.rectangle([[lat - dlat, lon - dlon], [lat + dlat, lon + dlon]], cellStyle(j, 'grid')).addTo(gridLayer);
+    }
+    return;
+  }
+  const g = grid(km, state.s), x = gridMetric();
+  gbreaks = x.pct ? PCT_BREAKS : makeBreaks(g.sq.map(x.g));
+  g.sq.forEach(q => {
+    const v = x.g(q); if (!x.pct && !(v > 0)) return;
+    const b = L.latLngBounds([q.r * g.d, q.c * q.dl], [(q.r + 1) * g.d, (q.c + 1) * q.dl]);
+    if (!vb.intersects(b)) return;
+    L.rectangle(b, {pane: 'grid', stroke: false, fillColor: colourOf(v, gbreaks), fillOpacity: op.nw,
+                    interactive: false}).addTo(gridLayer);
+  });
+}
+map.on('zoomend moveend', () => { if (state.view === 'grid') { drawGrid(); drawLegend(); } });
+
+const geo = L.geoJSON(GEO, {
+  style: () => ({weight: 0.5, color: css('--surface'), fillOpacity: 0.85}),
+  onEachFeature: (f, layer) => {
+    layer.on('mouseover', e => { if (f.properties.i !== state.m) layer.setStyle({weight: 1.5, color: css('--ink'), opacity: 1}); showTip(e.originalEvent, tipHtml(f.properties.i, e.latlng)); });
+    layer.on('mousemove', e => showTip(e.originalEvent, tipHtml(f.properties.i, e.latlng)));
+    layer.on('mouseout',  () => { styleFeature(layer); hideTip(); });
+    layer.on('click',     () => select(f.properties.i, false));
+  }
+}).addTo(map);
+function styleFeature(layer) {
+  const i = layer.feature.properties.i, sel = i === state.m, anySel = state.m >= 0;
+  if (state.view === 'grid')                                       // outlines only
+    layer.setStyle({fillOpacity: 0, weight: sel ? 2.5 : 0.6, opacity: sel ? 1 : 0.5,
+                    color: sel ? css('--ink') : css('--ink2')});
+  else
+    layer.setStyle({fillColor: colourOf(metricVal(i)), fillOpacity: anySel ? (sel ? 0.15 : 0.55) : 0.85,
+                    weight: sel ? 2.5 : 0.5, opacity: 1, color: sel ? css('--ink') : css('--surface')});
+  if (sel) layer.bringToFront();
+}
+function tipHtml(i, latlng) {
+  const x = METRICS[state.metric], v = metricVal(i);
+  let h = '<b>' + M.n[i] + '</b><br>' + x.n + ': ' + (x.pct ? pct(v) : fmt(v));
+  if (state.view === 'grid' && latlng) {
+    const km = gridKm(), q = squareAt(latlng), gx = gridMetric();
+    if (km >= 1) h += '<br>This ' + km + ' km square: ' + (q ? fmt(q.n) + ' ha new' + (gx.k === 'alloc' ? '' : ', ' + gx.n.replace(/ \(.*\)/, '').toLowerCase() + ' ' + (gx.pct ? pct(gx.g(q)) : fmt(gx.g(q)) + ' ha')) : 'no new land');
+  }
+  return h;
+}
+
+// New cells of the selected municipality, about 100 m squares
+let cellLayer = L.layerGroup().addTo(map);
+function drawCells() {
+  cellLayer.clearLayers();
+  if (state.m < 0 || state.view === 'grid') return;              // the grid view draws its own cells
+  const bit = 1 << state.s, dlat = 50 / 111320;
+  for (let j = C.off[state.m]; j < C.off[state.m+1]; j++) {
+    if (!(C.s[j] & bit)) continue;
+    const lat = C.lat[j] / 1e5, lon = C.lon[j] / 1e5, dlon = dlat / Math.cos(lat * Math.PI / 180);
+    L.rectangle([[lat - dlat, lon - dlon], [lat + dlat, lon + dlon]], cellStyle(j, 'overlayPane')).addTo(cellLayer);
+  }
+}
+// New 100 m cell: red as in the notebook maps (the land cover it replaces shows through); reserves outlined
+function cellStyle(j, pane) {
+  return {pane, stroke: C.res[j] === 1, weight: 1, color: '#191919', opacity: Math.min(1, op.nw + 0.2),
+          fillColor: css('--new'), fillOpacity: op.nw, interactive: false};
+}
+
+// Map legend
+const legend = L.control({position: 'bottomleft'});
+legend.onAdd = () => { const d = L.DomUtil.create('div', 'maplegend'); d.id = 'maplegend'; return d; };
+legend.addTo(map);
+function drawLegend() {
+  const grd = state.view === 'grid', km = gridKm(), cellsOnly = grd && km < 1;
+  const x = grd ? gridMetric() : METRICS[state.metric], br = grd ? gbreaks : breaks;
+  const f = v => x.pct ? (Math.round(v * 10) / 10) + ' %' : fmt(v);
+  let h = '';
+  if (!cellsOnly) {
+    const title = grd ? x.n.replace(/ \(.*\)/, '') + (x.pct ? ' (% per ' : ' (ha per ') + km + ' km square)' : x.n;
+    h = '<div class="t">' + title + '</div>';
+    if (grd && !METRICS[state.metric].g) h += '<div class="row" style="font-style:italic">' + METRICS[state.metric].n.replace(/ \(.*\)/, '') + ' is only available for municipalities</div>';
+    if (!grd || x.pct) h += '<div class="row"><span class="sw" style="background:' + RAMP[0] + '"></span>0</div>';
+    let lo = 0;
+    // whole hectares: classes 1–b0, b0+1–b1, ...; percentages: lo–b
+    const lab = (lo, b) => x.pct ? f(lo) + '–' + f(b) : (lo + 1 === b ? f(b) : f(lo + 1) + '–' + f(b));
+    br.forEach((b, i) => { h += '<div class="row"><span class="sw" style="background:' + RAMP[i + 1] + '"></span>' + lab(lo, b) + '</div>'; lo = b; });
+    if (br.length) h += '<div class="row"><span class="sw" style="background:' + RAMP[Math.min(br.length + 1, RAMP.length - 1)] + '"></span>&gt; ' + f(lo) + '</div>';
+    if (grd) h += '<div class="row" style="margin-top:4px">Zoom in for finer squares and the 100 m cells</div>';
+  }
+  if (cellsOnly || (!grd && state.m >= 0)) {
+    if (h) h += '<div style="margin-top:8px"></div>';
+    h += '<div class="row"><span class="sw" style="background:' + css('--new') + '"></span>New artificial (100 m cell)</div>';
+    h += '<div class="row"><span class="sw" style="background:' + css('--new') + ';box-shadow:inset 0 0 0 1.5px #191919"></span>Outlined: in a reserve</div>';
+  }
+  if (op.bg > 0) {
+    h += '<div class="t" style="margin-top:8px">Land cover (Grunnkart)</div>';
+    BG_CLASSES.forEach(([c, n]) => h += '<div class="row"><span class="sw" style="background:' + css(c) + '"></span>' + n + '</div>');
+  }
+  document.getElementById('maplegend').innerHTML = h;
+}
+
+// ---------- tooltip ----------
+const tip = document.getElementById('tip');
+function showTip(ev, html) { tip.innerHTML = html; tip.style.display = 'block'; moveTip(ev); }
+function moveTip(ev) { tip.style.left = (ev.clientX + 14) + 'px'; tip.style.top = (ev.clientY + 14) + 'px'; }
+function hideTip() { tip.style.display = 'none'; }
+
+// ---------- side panel ----------
+function panel() {
+  const m = state.m, s = state.s, nat = m < 0;
+  const rows = s2 => nat ? sumRows(ST[s2]) : ST[s2][m];
+  const v = name => nat ? sum(col(name, s)) : col(name, s)[m];
+  const dem = nat ? sum(M.dem) : M.dem[m];
+  const r = rows(s);
+  const placed = v('alloc'), sin = v('sin'), sout = v('sout');
+  const unmet = Math.max(0, dem - (placed - sin) - sout);
+  let h = '<h2>' + (nat ? 'Norway' : M.n[m] + ' <span class="note">(' + M.k[m] + ')</span>') + '</h2>';
+  h += '<div class="note">Scenario: ' + D.scen.label[s] + '</div>';
+  const tile = (val, lab) => '<div class="tile"><div class="v">' + val + '</div><div class="l">' + lab + '</div></div>';
+  h += '<div class="tiles">' +
+    tile(fmt(dem) + ' ha', 'Demand 2025–2050') +
+    tile(fmt(placed) + ' ha', nat ? 'New artificial land' : 'New artificial land placed here') +
+    tile(r.n ? pct(100 * r.res / r.n) : '–', 'Of the new land in reserves') +
+    tile(fmt(nat ? sum(M.res) : M.res[m]) + ' ha', 'Reserves (regulated, undeveloped)') +
+    (nat ? tile(fmt(sin) + ' ha', 'Spill-over between municipalities')
+         : tile(fmt(sout) + ' ha', 'Spill-over sent to neighbours') + tile(fmt(sin) + ' ha', 'Spill-over received')) +
+    tile(fmt(unmet) + ' ha', 'Demand not placed') +
+    '</div>';
+
+  // stacked bars: land taken by type, one bar per scenario
+  const all = D.scen.key.map((_, i) => rows(i));
+  const max = Math.max(1, ...all.map(x => x.n));
+  h += '<h3>Land taken, by previous land cover</h3><div class="legend-row">' +
+       LC_ORDER.filter(i => all.some(x => x.lc[i] > 0))
+               .map(i => '<span><span class="sw" style="background:' + css('--' + LC[i].k) + '"></span>' + LC[i].n + '</span>').join('') +
+       '</div><div class="bars">';
+  all.forEach((x, i) => {
+    h += '<div class="name' + (i === s ? ' cur' : '') + '">' + D.scen.label[i] + '</div><div class="track">';
+    LC_ORDER.forEach(k => { if (x.lc[k] > 0)
+      h += '<div class="seg" style="width:' + (100 * x.lc[k] / max) + '%;background:' + css('--' + LC[k].k) +
+           '" data-tip="' + D.scen.label[i] + '<br>' + LC[k].n + ': ' + fmt(x.lc[k]) + ' ha (' + pct(100 * x.lc[k] / x.n) + ')"></div>'; });
+    h += '</div><div class="tot">' + fmt(x.n) + ' ha</div>';
+  });
+  h += '</div>';
+
+  // table view
+  h += '<h3>Table: hectares by land cover and scenario</h3><table><tr><th>Land cover</th>' +
+       D.scen.label.map((l, i) => '<th' + (i === s ? ' class="cur"' : '') + '>' + l + '</th>').join('') + '</tr>';
+  LC_ORDER.forEach(k => { if (all.some(x => x.lc[k] > 0))
+    h += '<tr><td>' + LC[k].n + '</td>' + all.map((x, i) => '<td' + (i === s ? ' class="cur"' : '') + '>' + fmt(x.lc[k]) + '</td>').join('') + '</tr>'; });
+  h += '<tr><td>Total</td>' + all.map((x, i) => '<td' + (i === s ? ' class="cur"' : '') + '>' + fmt(x.n) + '</td>').join('') + '</tr>';
+  h += '<tr><td>In reserves</td>' + all.map((x, i) => '<td' + (i === s ? ' class="cur"' : '') + '>' + (x.n ? pct(100 * x.res / x.n) : '–') + '</td>').join('') + '</tr>';
+  h += '</table>';
+
+  h += '<h3>Notes</h3><div class="note">One cell is 1 ha. "New artificial land placed here" counts all new cells inside the municipality, including spill-over received from neighbours. ' +
+       'Spill-over is demand a municipality cannot place on its own suitable land, placed on the best remaining cells in neighbouring municipalities. ' +
+       'Reserves are areas regulated for building in municipal plans but not yet developed. ' +
+       'In the no forest and no agricultural land scenarios these land types are excluded from development. ' +
+       'The map background is the Grunnkart land cover before development, grouped as in the notebook maps. Data built ' + D.built + '.</div>';
+  const p = document.getElementById('panel');
+  p.innerHTML = h;
+  p.querySelectorAll('[data-tip]').forEach(el => {
+    el.onmouseenter = e => showTip(e, el.dataset.tip); el.onmousemove = moveTip; el.onmouseleave = hideTip;
+  });
+}
+
+// ---------- update ----------
+function update() {
+  breaks = METRICS[state.metric].pct ? PCT_BREAKS : makeBreaks(Array.from({length: NM}, (_, i) => metricVal(i)));
+  geo.eachLayer(styleFeature);
+  drawGrid(); drawCells(); drawLegend(); panel();
+}
+function select(m, zoom) {
+  state.m = m; selM.value = m;
+  update();
+  if (m < 0) { if (zoom) map.setView([65, 14], 4.5); return; }
+  let b = null;
+  geo.eachLayer(l => { if (l.feature.properties.i === m) b = b ? b.extend(l.getBounds()) : L.latLngBounds(l.getBounds().getSouthWest(), l.getBounds().getNorthEast()); });
+  if (b) map.fitBounds(b, {padding: [20, 20]});
+}
+update();
+</script>
+</body>
+</html>
