@@ -26,7 +26,11 @@ html, body { margin: 0; height: 100%; background: var(--page); color: var(--ink)
 body { display: flex; flex-direction: column; }
 header { padding: 12px 16px 8px; }
 h1 { font-size: 18px; margin: 0 0 2px; font-weight: 600; }
-.sub { color: var(--ink2); font-size: 13px; }
+.sub { color: var(--ink2); font-size: 13px; margin-top: 2px; }
+.sub a { color: var(--s500); }
+@media (prefers-color-scheme: dark) { .sub a { color: var(--s300); } }
+.wip { display: inline-block; vertical-align: 2px; margin-left: 8px; padding: 2px 8px; border-radius: 4px;
+  background: #fbb315; color: #0b0b0b; font-size: 12px; font-weight: 600; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px 20px; padding: 8px 16px 12px; align-items: end; }
 .controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink2); }
 input[type=range] { width: 140px; accent-color: var(--s500); }
@@ -76,8 +80,10 @@ th.cur, td.cur { font-weight: 600; }
 </head>
 <body>
 <header>
-  <h1>New artificial surface in Norway 2025&ndash;2050</h1>
+  <h1>New artificial surface in Norway 2025&ndash;2050 <span class="wip" title="Preliminary results that may change">&#9888; Work in progress</span></h1>
   <div class="sub">Results explorer for the spatial allocation model (100 m cells). Pick a scenario and a municipality, or click a municipality on the map.</div>
+  <div class="sub">Magnus Merkle &amp; Kristine Grimsrud, SSB, Naturregnskap &middot;
+    Method and data: <a href="https://jm-merkle.github.io/arealframskrivninger_no/arealframsk_norge_v4.html" target="_blank" rel="noopener">model notebook</a></div>
 </header>
 <div class="controls">
   <label>Scenario <select id="scen"></select></label>
